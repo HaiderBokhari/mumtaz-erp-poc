@@ -302,7 +302,9 @@ class Command(BaseCommand):
             'opening_stock': merge_opening(
                 read_godown_opening(opts['source'], manual.get('godown_opening'), skus),
                 read_velo_opening(opts['source'], manual.get('velo_opening'))),
-            'ptc_invoices': read_ptc_invoices(opts['source'], manual.get('ptc_invoices'), month),
+            'ptc_invoices': (read_ptc_invoice_lines(os.path.dirname(os.path.abspath(opts['manual'])),
+                                                    manual.get('ptc_invoice_lines'), manual.get('ptc_code_map', {}))
+                             or read_ptc_invoices(opts['source'], manual.get('ptc_invoices'), month)),
         }
         os.makedirs(os.path.dirname(os.path.abspath(opts['out'])), exist_ok=True)
         with gzip.open(opts['out'], 'wt', encoding='utf-8') as fh:
@@ -433,3 +435,23 @@ def merge_opening(*parts):
         stock.update(p['stock'])
         as_of.update({name: p['date'] for name in p['stock']})
     return {'date': parts[0]['date'], 'stock': stock, 'as_of': as_of}
+
+
+def read_ptc_invoice_lines(folder, spec, code_map):
+    """
+    PTC invoices typed up line by line from the scans (client_data, git-ignored):
+    each line's brand code maps to a BIZOM SKU; codes not mapped yet keep the
+    code (loaded as an "Unconfirmed PTC code" item, never guessed).
+    """
+    if not spec:
+        return None
+    with open(os.path.join(folder, spec['file']), encoding='utf-8') as fh:
+        data = json.load(fh)
+    out = []
+    for inv in data['invoices']:
+        out.append({
+            'date': inv['date'], 'invoice': inv['no'], 'quantity': inv['qty'], 'cost': inv['amount'],
+            'ait': inv['ait'], 'trade_incentive': inv.get('trade_incentive', 0), 'net': inv['net'],
+            'lines': [[code_map.get(code), code, desc, qty, amount] for desc, code, qty, _rate, amount in inv['lines']],
+        })
+    return out

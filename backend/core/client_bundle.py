@@ -38,7 +38,7 @@ from accounts.models import UserProfile
 from catalog.models import Brand, Channel, ChannelPrice, CostPriceHistory, SKU
 from distribution.actual_entry import COLUMN_BY_KEY, column_matches, default_sku_name
 from distribution.models import (
-    ActualSale, DRSettlement, PaymentReceipt, SalesOrder, SalesOrderLine, SalesReturn,
+    ActualSale, DRDashboardFigure, DRIssuance, DRSettlement, PaymentReceipt, SalesOrder, SalesOrderLine, SalesReturn,
     SalesTarget, Shop, dr_party_for,
 )
 from hr.models import CommissionRate, Employee, LeaveRequest, PayGrade, SalaryPayment
@@ -130,7 +130,7 @@ class BundleLoader:
     def _wipe(self):
         self.log('Clearing existing business data...')
         for model in [
-            DRSettlement, ActualSale, SalesReturn, PaymentReceipt, SalesOrderLine, SalesOrder,
+            DRDashboardFigure, DRIssuance, DRSettlement, ActualSale, SalesReturn, PaymentReceipt, SalesOrderLine, SalesOrder,
             SalesTarget, Shop, PurchaseReturn, PurchaseOrderLine, PurchaseOrder, StockAdjustment,
             StockTransferLine, StockTransfer, StockLedgerEntry, StockLevel, SafetyStockLevel,
             Voucher, JournalLine, JournalEntry, PartyBalance, Party, SalaryPayment, LeaveRequest,
@@ -498,9 +498,10 @@ class BundleLoader:
                 po = PurchaseOrder.objects.create(
                     po_number=f'PO-{day.year}-{n:05d}', ptc_reference_number=inv['invoice'],
                     warehouse=self.hq, supplier=ptc, order_date=day, created_by=self.owner,
-                    notes=(f"PTC invoice {inv['invoice']}: {inv['quantity']} M, excise {inv['excise']:,.0f}, "
-                           f"sales tax {inv['sales_tax']:,.0f}, advance tax {inv['ait']:,.0f}. "
-                           'SKU split estimated from BIZOM volume (invoice has totals only).'),
+                    notes=(f"PTC invoice {inv['invoice']}: {inv['quantity']} M, advance tax {inv['ait']:,.0f}"
+                           + (f", trade incentive {inv['trade_incentive']:,.2f}" if inv.get('trade_incentive') else '')
+                           + ('. Lines as on the invoice.' if inv.get('lines')
+                              else '. SKU split estimated from BIZOM volume (invoice has totals only).')),
                 )
                 for sku_name, qty, cost in lines:
                     if qty > 0:
@@ -517,7 +518,18 @@ class BundleLoader:
                         lines=[{'account': ChartOfAccount.ADVANCE_TAX_FBR, 'debit': ait},
                                {'account': ChartOfAccount.ACCOUNTS_PAYABLE, 'credit': ait, 'party': ptc}],
                     )
-                self.po_ait[po.po_number] = ait
+                incentive = q2(Decimal(str(inv.get('trade_incentive') or 0)))
+                if incentive:
+                    income, _ = ChartOfAccount.objects.get_or_create(
+                        code='4100', defaults={'name': 'Trade incentive from PTC', 'account_type': ChartOfAccount.TYPE_INCOME,
+                                               'group': ChartOfAccount.get(ChartOfAccount.SALES_REVENUE).group})
+                    JournalEntry.create_posted(
+                        source=JournalEntry.SOURCE_PURCHASE, date=day, reference=po.po_number,
+                        narration=f"Trade incentive on PTC invoice {inv['invoice']}", created_by=self.owner,
+                        lines=[{'account': ChartOfAccount.ACCOUNTS_PAYABLE, 'debit': incentive, 'party': ptc},
+                               {'account': income, 'credit': incentive}],
+                    )
+                self.po_ait[po.po_number] = ait - incentive
                 self.pos.append(po)
         else:
             # Weekly PTC lifting, sized to BIZOM (company) volume, until real invoices are shared.
@@ -599,6 +611,13 @@ class BundleLoader:
         """
         out = []
         for inv in self.b.get('ptc_invoices') or []:
+            if inv.get('lines'):
+                lines = []
+                for sku_name, code, desc, qty, amount in inv['lines']:
+                    sku_name = sku_name or self._unconfirmed_sku(code, desc, amount / qty)
+                    lines.append((sku_name, q3(Decimal(str(qty))), Decimal(str(amount))))
+                out.append((inv, lines))
+                continue
             category = SKU.CATEGORY_NC if inv['quantity'] < 500 else SKU.CATEGORY_FMC
             mix = {name: m for name, m in month_bizom.items()
                    if m > 0 and self.skus[name].category == category}
@@ -611,6 +630,18 @@ class BundleLoader:
             cost = Decimal(str(inv['cost']))
             out.append((inv, [(n, q, cost * q * self.skus[n].current_cost_price / weight) for n, q in shares]))
         return out
+
+    def _unconfirmed_sku(self, code, desc, rate):
+        """A PTC brand code the distributor hasn't confirmed yet: its own SKU, clearly labelled."""
+        name = f'Unconfirmed PTC code {code}'
+        if name not in self.skus:
+            brand, _ = Brand.objects.get_or_create(name='Unconfirmed (PTC invoice)', defaults={'code': 'UNCONF'})
+            self.skus[name] = SKU.objects.create(
+                code=f'PTC-{code}', name=f'{name} ({desc})', bizom_name=name, brand=brand,
+                category=SKU.CATEGORY_FMC, variant=desc, pack_size='20 HL',
+                current_cost_price=q2(Decimal(str(rate))),
+            )
+        return name
 
     # -- accounting ------------------------------------------------------------------
 
