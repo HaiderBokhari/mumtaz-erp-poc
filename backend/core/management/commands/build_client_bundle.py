@@ -424,10 +424,12 @@ def read_velo_opening(source, spec):
 
 
 def merge_opening(*parts):
+    """Combine opening-stock sources; each SKU keeps the date of the count it came from."""
     parts = [p for p in parts if p]
     if not parts:
         return None
-    stock = {}
+    stock, as_of = {}, {}
     for p in parts:
         stock.update(p['stock'])
-    return {'date': parts[0]['date'], 'stock': stock}
+        as_of.update({name: p['date'] for name in p['stock']})
+    return {'date': parts[0]['date'], 'stock': stock, 'as_of': as_of}

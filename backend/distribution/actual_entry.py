@@ -104,7 +104,7 @@ def entry_columns():
     )
     for sku in velo:
         name = sku.bizom_name or sku.name
-        columns.append({'key': f'V{sku.id}', 'label': _velo_label(name), 'skus': [name],
+        columns.append({'key': f'V{sku.id}', 'label': f'{_velo_label(name)} {_velo_mg(name)}mg', 'skus': [name],
                         'section': 'NC', 'group': f'Velo {_velo_mg(name)} mg'})
     return columns
 
@@ -157,7 +157,8 @@ def day_grid(day):
     issuance = defaultdict(dict)
     for row in DRIssuance.objects.filter(date=day):
         issuance[str(row.dr_id)][row.column] = [str(row.issued_m), str(row.returned_m)]
-    dashboard = {str(f.dr_id): str(f.amount) for f in DRDashboardFigure.objects.filter(date=day)}
+    dashboard = {str(f.dr_id): {k: str(getattr(f, k)) for k in DRDashboardFigure.SLOTS}
+                 for f in DRDashboardFigure.objects.filter(date=day)}
     return {
         'date': day.isoformat(),
         'dashboard': dashboard,
@@ -299,14 +300,24 @@ def save_issuance(day, values, user):
 
 
 def save_dashboard(day, values, user):
-    """{dr_id: amount}: the BIZOM dashboard value per DR for the day (blank clears it)."""
+    """
+    {dr_id: {amount, ttp, wholesale, incentive}}: the DR's BIZOM dashboard value
+    and the gap slots for the day. A plain number is the dashboard amount only.
+    Fields left out keep what was saved; a DR with every slot empty is removed.
+    """
     for dr_id, raw in values.items():
         dr = User.objects.get(pk=int(dr_id), groups__name=settings.ROLE_DR)
-        if raw in (None, ''):
-            DRDashboardFigure.objects.filter(date=day, dr=dr).delete()
+        fields = raw if isinstance(raw, dict) else {'amount': raw}
+        row = DRDashboardFigure.objects.filter(date=day, dr=dr).first() or DRDashboardFigure(date=day, dr=dr)
+        for key in DRDashboardFigure.SLOTS:
+            if key in fields:
+                setattr(row, key, q2(fields[key] or 0))
+        if all(not getattr(row, key) for key in DRDashboardFigure.SLOTS):
+            if row.pk:
+                row.delete()
             continue
-        DRDashboardFigure.objects.update_or_create(
-            date=day, dr=dr, defaults={'amount': q2(raw), 'updated_by': user})
+        row.updated_by = user
+        row.save()
 
 
 def _post_value_delta(dr, day, value, cost, reference, user):

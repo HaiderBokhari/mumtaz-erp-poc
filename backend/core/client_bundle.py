@@ -415,18 +415,25 @@ class BundleLoader:
         # Opening stock: their godown sheet's "Actual On Hand" for an evening early in
         # the month, wound back to the morning of the 1st (add back that period's
         # physical sales, take off PTC deliveries). SKUs the sheet lacks (Velo) are seeded.
+        # A count taken in the morning of the 1st (their Velo sheet) needs no winding back:
+        # its "as of" is the evening before. Per-SKU dates come in 'as_of' when sources differ.
         real = (self.b.get('opening_stock') or {})
         real_stock = real.get('stock') or {}
-        as_of = datetime.date.fromisoformat(real['date']) if real_stock else None
+        default_as_of = datetime.date.fromisoformat(real['date']) if real_stock else None
+        sku_as_of = {k: datetime.date.fromisoformat(v) for k, v in (real.get('as_of') or {}).items()}
         sold_until = defaultdict(lambda: D0)
         received_until = defaultdict(lambda: D0)
-        if as_of:
-            for row in ActualSale.objects.filter(date__lte=as_of).values('sku__bizom_name', 'quantity_m'):
-                sold_until[row['sku__bizom_name']] += row['quantity_m']
+        if default_as_of:
+            for row in ActualSale.objects.values('sku__bizom_name', 'date', 'quantity_m'):
+                name = row['sku__bizom_name']
+                if row['date'] <= sku_as_of.get(name, default_as_of):
+                    sold_until[name] += row['quantity_m']
             for inv, lines in invoice_lines:
-                if datetime.date.fromisoformat(inv['date']) <= as_of:
-                    for sku_name, qty, _cost in lines:
+                day = datetime.date.fromisoformat(inv['date'])
+                for sku_name, qty, _cost in lines:
+                    if day <= sku_as_of.get(sku_name, default_as_of):
                         received_until[sku_name] += qty
+        as_of = default_as_of
 
         month_sold = defaultdict(lambda: D0)
         for row in ActualSale.objects.values('sku__bizom_name', 'quantity_m'):

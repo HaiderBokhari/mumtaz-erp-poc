@@ -442,10 +442,17 @@ class DRDashboardFigure(models.Model):
 
     date = models.DateField(db_index=True)
     dr = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='dashboard_figures')
-    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    # Slots that explain the gap before FBR (team request 30 Nov 2026):
+    # TTP (Top Traders Program), wholesale, and company incentive, in Rs.
+    ttp = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    wholesale = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    incentive = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name='+')
     updated_at = models.DateTimeField(auto_now=True)
+
+    SLOTS = ['amount', 'ttp', 'wholesale', 'incentive']
 
     class Meta:
         unique_together = ['date', 'dr']

@@ -5,7 +5,14 @@ import { formatMoney, formatNumber } from '../utils/format'
 type Bucket = 'RETAIL' | 'SCATTERED'
 type Mode = 'ISSUANCE' | Bucket
 type Section = 'FMC' | 'NC'
-type Dash = Record<string, string>
+type Slot = 'amount' | 'ttp' | 'wholesale' | 'incentive'
+type Dash = Record<string, Partial<Record<Slot, string>>>
+const SLOTS: { key: Slot; label: string }[] = [
+  { key: 'amount', label: 'BIZOM dashboard Rs' }, { key: 'ttp', label: 'TTP Rs' },
+  { key: 'wholesale', label: 'Wholesale Rs' }, { key: 'incentive', label: 'Incentive Rs' },
+]
+// Channels shown as totals at the top of every sheet (team request: DD, VDD, urban / rural scattered).
+const TOP_CHANNELS = ['DD', 'VDD', 'WS', 'VWS', 'MANDI', 'SHOP']
 type Grid = Record<string, Record<Bucket, Record<string, string>>>
 type Side = 'issued' | 'returned'
 type IssGrid = Record<string, Record<string, Record<Side, string>>>
@@ -21,7 +28,7 @@ interface DayResponse {
   drs: DR[]
   values: Record<string, Partial<Record<Bucket, Record<string, string>>>>
   issuance: Record<string, Record<string, [string, string]>>
-  dashboard: Record<string, string>
+  dashboard: Record<string, Partial<Record<Slot, string>>>
   saved?: { rows_changed: number; drs_updated: number }
 }
 
@@ -100,7 +107,9 @@ export default function SalesEntryPage() {
     const i = toIssGrid(res)
     setIss(i)
     setIssOriginal(clone(i))
-    const d: Dash = Object.fromEntries(Object.entries(res.dashboard ?? {}).map(([k, v]) => [k, String(Number(v))]))
+    const d: Dash = Object.fromEntries(Object.entries(res.dashboard ?? {}).map(([k, v]) => [
+      k, Object.fromEntries(Object.entries(v).filter(([, x]) => Number(x)).map(([f, x]) => [f, String(Number(x))])),
+    ]))
     setDash(d)
     setDashOriginal(clone(d))
   }
@@ -148,11 +157,13 @@ export default function SalesEntryPage() {
   const dashChanges = useMemo(() => {
     const out: Dash = {}
     for (const id of new Set([...Object.keys(dash), ...Object.keys(dashOriginal)])) {
-      if ((dash[id] ?? '') !== (dashOriginal[id] ?? '') && num(dash[id]) !== num(dashOriginal[id])) out[id] = dash[id] ?? ''
+      for (const { key } of SLOTS) {
+        if (num(dash[id]?.[key]) !== num(dashOriginal[id]?.[key])) out[id] = { ...(out[id] ?? {}), [key]: dash[id]?.[key] ?? '' }
+      }
     }
     return out
   }, [dash, dashOriginal])
-  const changeCount = count(changes) + count(issChanges) + Object.keys(dashChanges).length
+  const changeCount = count(changes) + count(issChanges) + Object.values(dashChanges).reduce((n, v) => n + Object.keys(v).length, 0)
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => { if (changeCount) e.preventDefault() }
@@ -201,9 +212,10 @@ export default function SalesEntryPage() {
 
   // Channel-wise sale for the day, including edits not saved yet. A DR's
   // retail sale comes from issuance - return where that was entered.
-  const byChannel = useMemo(() => {
+  const { byChannel, colByChannel } = useMemo(() => {
     const out: Record<string, { m: number; rs: number }> = {}
-    if (!data) return out
+    const cols: Record<string, Record<string, number>> = {}
+    if (!data) return { byChannel: out, colByChannel: cols }
     for (const dr of data.drs) {
       for (const c of data.columns) {
         const sides = iss[dr.id]?.[c.key]
@@ -215,10 +227,12 @@ export default function SalesEntryPage() {
           out[ch] = out[ch] ?? { m: 0, rs: 0 }
           out[ch].m += m
           out[ch].rs += m * num(data.prices[ch]?.[c.key])
+          cols[ch] = cols[ch] ?? {}
+          cols[ch][c.key] = (cols[ch][c.key] ?? 0) + m
         }
       }
     }
-    return out
+    return { byChannel: out, colByChannel: cols }
   }, [data, grid, iss, issOriginal])
 
   // Each DR's whole-day amount (retail + scattered, all brands), to compare with the BIZOM dashboard.
@@ -301,19 +315,22 @@ export default function SalesEntryPage() {
       {mode === 'ISSUANCE' ? (
         <IssuanceTable
           data={data} cols={cols} iss={iss} original={issOriginal} price={price} onChange={setIssCell}
-          dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount}
-          onDash={(drId, v) => setDash((d) => ({ ...d, [drId]: v }))}
+          dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} colByChannel={colByChannel}
+          onDash={(drId, slot, v) => setDash((d) => ({ ...d, [drId]: { ...(d[drId] ?? {}), [slot]: v } }))}
         />
       ) : (
         <BucketTable
           data={data} cols={cols} bucket={mode} grid={grid} original={original} price={price}
+          colByChannel={colByChannel}
           onChange={(drId, key, value) => setCell(drId, mode, key, value)}
         />
       )}
 
       <p className="text-xs text-slate-500">
-        Cigarettes and every Velo SKU are on one sheet; scroll right for Velo. &ldquo;BIZOM dashboard&rdquo;: type the
-        DR&rsquo;s day value from the BIZOM dashboard; FBR is that minus the DR&rsquo;s whole-day amount here. Issuance &amp; Return saves the sale as the DR&rsquo;s retail sale, so it also shows on the &ldquo;Sold in
+        Cigarettes and every Velo SKU are on one sheet; scroll right for Velo. The rows at the top total each column by
+        channel (DD, VDD, UWS = urban scattered, RWS = rural scattered). Under each DR&rsquo;s Sale row: type the BIZOM
+        dashboard figure and any TTP, wholesale and incentive amounts; FBR = this sheet&rsquo;s amount &minus; BIZOM
+        dashboard &minus; TTP &minus; wholesale &minus; incentive. Issuance &amp; Return saves the sale as the DR&rsquo;s retail sale, so it also shows on the &ldquo;Sold in
         retail&rdquo; tab. Channels: each DR&rsquo;s retail sale counts for their own channel (DD, VDD, Mandi device, Shop sale
         device for RTFs); scattered wholesale by a DD DR is UWS and by a VDD DR is RWS. CbPMO includes the Q2 LEP pack. Changed cells are highlighted until saved.
       </p>
@@ -340,6 +357,34 @@ function GroupHeader({ cols, lead, trail }: { cols: Column[]; lead: number; trai
   )
 }
 
+function ChannelTotals({ data, cols, colByChannel, trail }: {
+  data: DayResponse
+  cols: Column[]
+  colByChannel: Record<string, Record<string, number>>
+  trail: number
+}) {
+  const label = Object.fromEntries(data.channels.map((c) => [c.key, c.label]))
+  const shown = TOP_CHANNELS.filter((ch) => ['DD', 'VDD', 'WS', 'VWS'].includes(ch) || colByChannel[ch])
+  return (
+    <>
+      {shown.map((ch) => {
+        const total = cols.reduce((s, c) => s + (colByChannel[ch]?.[c.key] ?? 0), 0)
+        return (
+          <tr key={ch} className="bg-sky-50 text-xs">
+            <th className="sticky left-0 z-10 bg-sky-50 text-left font-medium text-sky-900">{label[ch] ?? ch} total M</th>
+            {cols.map((c) => {
+              const v = colByChannel[ch]?.[c.key] ?? 0
+              return <th key={c.key} className="text-right font-normal text-sky-900">{v ? formatNumber(v.toFixed(2)) : ''}</th>
+            })}
+            <th className="text-right font-semibold text-sky-900">{formatNumber(total.toFixed(2))}</th>
+            {Array.from({ length: trail - 1 }).map((_, i) => <th key={i} />)}
+          </tr>
+        )
+      })}
+    </>
+  )
+}
+
 function DRCell({ dr }: { dr: DR }) {
   return (
     <>
@@ -349,7 +394,7 @@ function DRCell({ dr }: { dr: DR }) {
   )
 }
 
-function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashOriginal, dayAmount, onDash }: {
+function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash }: {
   data: DayResponse
   cols: Column[]
   iss: IssGrid
@@ -359,14 +404,20 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
   dash: Dash
   dashOriginal: Dash
   dayAmount: Record<string, number>
-  onDash: (drId: number, value: string) => void
+  colByChannel: Record<string, Record<string, number>>
+  onDash: (drId: number, slot: Slot, value: string) => void
 }) {
-  let dashTotal = 0
+  // FBR is what is left of the gap once TTP, wholesale and incentive are explained (team, 30 Nov 2026).
+  const fbr = (drId: number) => {
+    const d = dash[drId] ?? {}
+    return (dayAmount[drId] ?? 0) - num(d.amount) - num(d.ttp) - num(d.wholesale) - num(d.incentive)
+  }
+  const slotTotals: Record<Slot, number> = { amount: 0, ttp: 0, wholesale: 0, incentive: 0 }
   let fbrTotal = 0
   for (const dr of data.drs) {
-    if (dash[dr.id]) {
-      dashTotal += num(dash[dr.id])
-      fbrTotal += num(dash[dr.id]) - (dayAmount[dr.id] ?? 0)
+    if (num(dash[dr.id]?.amount)) {
+      for (const { key } of SLOTS) slotTotals[key] += num(dash[dr.id]?.[key])
+      fbrTotal += fbr(dr.id)
     }
   }
   const sale = (drId: number, key: string) => num(iss[drId]?.[key]?.issued) - num(iss[drId]?.[key]?.returned)
@@ -386,20 +437,21 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
     <div className="card overflow-x-auto">
       <table className="data-table">
         <thead>
-          <GroupHeader cols={cols} lead={1} trail={4} />
+          <GroupHeader cols={cols} lead={1} trail={7} />
           <tr>
             <th className="sticky left-0 z-10 bg-white">DR</th>
             {cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
             <th className="text-right">Total M</th>
             <th className="text-right">Amount Rs</th>
-            <th className="text-right">BIZOM dashboard Rs</th>
+            {SLOTS.map((s) => <th key={s.key} className="text-right">{s.label}</th>)}
             <th className="text-right">FBR Rs</th>
           </tr>
           <tr className="text-xs text-slate-400">
             <th className="sticky left-0 z-10 bg-white font-normal">BIZOM DD rate per M</th>
             {cols.map((c) => <th key={c.key} className="text-right font-normal">{formatNumber(num(data.prices.DD?.[c.key]).toFixed(0))}</th>)}
-            <th /><th /><th /><th />
+            <th colSpan={7} />
           </tr>
+          <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={7} />
         </thead>
         <tbody>
           {data.drs.map((dr) => {
@@ -437,9 +489,7 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
                       )
                     })}
                     <td className="text-right text-slate-500">{formatNumber(rowTotal(side).toFixed(2))}</td>
-                    <td />
-                    <td />
-                    <td />
+                    <td colSpan={6} />
                   </tr>
                 ))}
                 <tr className="bg-slate-50">
@@ -454,15 +504,17 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
                   })}
                   <td className={`text-right font-semibold ${saleTotal < 0 ? 'text-red-600' : ''}`}>{formatNumber(saleTotal.toFixed(2))}</td>
                   <td className="text-right font-semibold">{formatMoney(amount)}</td>
-                  <td className="px-1 py-0.5">
-                    <input
-                      type="number" step="1" min="0" inputMode="decimal" placeholder="—"
-                      className={`${cellClass(num(dash[dr.id]) !== num(dashOriginal[dr.id]))} w-28`}
-                      value={dash[dr.id] ?? ''} onChange={(e) => onDash(dr.id, e.target.value)}
-                    />
-                  </td>
+                  {SLOTS.map((s) => (
+                    <td key={s.key} className="px-1 py-0.5">
+                      <input
+                        type="number" step="1" inputMode="decimal" placeholder="—"
+                        className={`${cellClass(num(dash[dr.id]?.[s.key]) !== num(dashOriginal[dr.id]?.[s.key]))} w-28`}
+                        value={dash[dr.id]?.[s.key] ?? ''} onChange={(e) => onDash(dr.id, s.key, e.target.value)}
+                      />
+                    </td>
+                  ))}
                   <td className="text-right font-medium text-slate-700">
-                    {dash[dr.id] ? formatMoney(num(dash[dr.id]) - (dayAmount[dr.id] ?? 0)) : ''}
+                    {num(dash[dr.id]?.amount) ? formatMoney(fbr(dr.id)) : ''}
                   </td>
                 </tr>
               </Fragment>
@@ -482,8 +534,10 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
             ))}
             <td className="text-right px-3">{formatNumber(totals.sale.toFixed(2))}</td>
             <td className="text-right px-3">{formatMoney(totals.amount)}</td>
-            <td className="text-right px-3">{dashTotal ? formatMoney(dashTotal) : ''}</td>
-            <td className="text-right px-3">{dashTotal ? formatMoney(fbrTotal) : ''}</td>
+            {SLOTS.map((s) => (
+              <td key={s.key} className="text-right px-3">{slotTotals[s.key] ? formatMoney(slotTotals[s.key]) : ''}</td>
+            ))}
+            <td className="text-right px-3">{slotTotals.amount ? formatMoney(fbrTotal) : ''}</td>
           </tr>
         </tfoot>
       </table>
@@ -491,8 +545,9 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
   )
 }
 
-function BucketTable({ data, cols, bucket, grid, original, price, onChange }: {
+function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, onChange }: {
   data: DayResponse
+  colByChannel: Record<string, Record<string, number>>
   cols: Column[]
   bucket: Bucket
   grid: Grid
@@ -517,6 +572,7 @@ function BucketTable({ data, cols, bucket, grid, original, price, onChange }: {
             <th className="text-right">Total M</th>
             <th className="text-right">Amount Rs</th>
           </tr>
+          <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={2} />
         </thead>
         <tbody>
           {data.drs.map((dr) => {
