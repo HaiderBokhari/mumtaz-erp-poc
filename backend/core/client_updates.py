@@ -33,6 +33,7 @@ from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry, Party
 from catalog.models import Channel
@@ -162,6 +163,7 @@ class UpdateApplier:
     def run(self):
         self._inactive()
         self._renames()
+        self._new_skus()
         self._prices()
         self._channels()
         self._targets()
@@ -189,6 +191,42 @@ class UpdateApplier:
             Employee.objects.filter(user=user).update(full_name=name)
             Party.objects.filter(name=old_party).update(name=f'DR {code} - {name}')
             self.log(f'Renamed {code} to {name}')
+
+    def _new_skus(self):
+        """
+        SKUs launched after the BIZOM export (e.g. Velo 4mg Nano, Dec 2026): created with the
+        rate the distributor gave, on every channel's price list from the launch date.
+        """
+        from catalog.models import SKU, Brand, ChannelPrice, CostPriceHistory
+        from hr.models import CommissionRate
+
+        made = []
+        for spec in self.u.get('new_skus', []):
+            if SKU.objects.filter(bizom_name=spec['bizom_name']).exists():
+                continue
+            brand = Brand.objects.filter(name=spec['brand']).first() or Brand.objects.create(
+                name=spec['brand'], code=re.sub(r'[^A-Z]', '', spec['brand'].upper())[:12] or 'BRAND')
+            rate = Decimal(str(spec['rate']))
+            cost = Decimal(str(spec.get('cost_rate', spec['rate'])))
+            launch = datetime.date.fromisoformat(spec['launch_date'])
+            sku = SKU.objects.create(
+                code=spec['code'], name=spec['bizom_name'], bizom_name=spec['bizom_name'], brand=brand,
+                category=spec['category'], variant=spec.get('variant', ''), pack_size=spec.get('pack_size', ''),
+                sticks_per_pack=spec.get('sticks_per_pack', 20), current_cost_price=cost,
+            )
+            CostPriceHistory.objects.create(
+                sku=sku, cost_price=cost, changed_by=self.owner, note=spec.get('note', ''),
+                effective_from=timezone.make_aware(datetime.datetime.combine(launch, datetime.time(6))),
+            )
+            for channel in Channel.objects.all():
+                ChannelPrice.objects.create(channel=channel, sku=sku, price=rate, effective_from=launch,
+                                            changed_by=self.owner)
+            retail, scattered = spec.get('commission', [0, 0])
+            CommissionRate.objects.create(sku=sku, retail_per_m=retail, scattered_per_m=scattered)
+            made.append(spec['bizom_name'])
+        if self.u.get('new_skus'):
+            self.log(f'New SKUs: {", ".join(made) or "none (already there)"}')
+        self.result['new_skus'] = made
 
     def _prices(self):
         from catalog.models import SKU, ChannelPrice
