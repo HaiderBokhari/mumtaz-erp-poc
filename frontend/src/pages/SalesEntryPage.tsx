@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import api from '../api/client'
 import { formatMoney, formatNumber } from '../utils/format'
 
@@ -348,7 +348,7 @@ function GroupHeader({ cols, lead, trail }: { cols: Column[]; lead: number; trai
   }
   return (
     <tr>
-      <th colSpan={lead} className="sticky left-0 z-10 bg-white" />
+      <th colSpan={lead} className="sticky left-0 z-30 bg-white" />
       {groups.map((g, i) => (
         <th key={i} colSpan={g.span} className="text-center border-l border-slate-200 bg-slate-50">{g.label}</th>
       ))}
@@ -371,13 +371,13 @@ function ChannelTotals({ data, cols, colByChannel, trail }: {
         const total = cols.reduce((s, c) => s + (colByChannel[ch]?.[c.key] ?? 0), 0)
         return (
           <tr key={ch} className="bg-sky-50 text-xs">
-            <th className="sticky left-0 z-10 bg-sky-50 text-left font-medium text-sky-900">{label[ch] ?? ch} total M</th>
+            <th className="sticky left-0 z-30 bg-sky-50 text-left font-medium text-sky-900">{label[ch] ?? ch} total M</th>
             {cols.map((c) => {
               const v = colByChannel[ch]?.[c.key] ?? 0
-              return <th key={c.key} className="text-right font-normal text-sky-900">{v ? formatNumber(v.toFixed(2)) : ''}</th>
+              return <th key={c.key} className="bg-sky-50 text-right font-normal text-sky-900">{v ? formatNumber(v.toFixed(2)) : ''}</th>
             })}
-            <th className="text-right font-semibold text-sky-900">{formatNumber(total.toFixed(2))}</th>
-            {Array.from({ length: trail - 1 }).map((_, i) => <th key={i} />)}
+            <th className="bg-sky-50 text-right font-semibold text-sky-900">{formatNumber(total.toFixed(2))}</th>
+            {Array.from({ length: trail - 1 }).map((_, i) => <th key={i} className="bg-sky-50" />)}
           </tr>
         )
       })}
@@ -392,6 +392,30 @@ function DRCell({ dr }: { dr: DR }) {
       <div className="text-xs text-slate-400">{dr.code.replace('SGD_SGD_', '')} · {CHANNEL_SHORT[dr.channel] ?? dr.channel}</div>
     </>
   )
+}
+
+/**
+ * Tab / Enter in the issuance sheet go Issued -> Returned of the same brand ->
+ * the next brand's Issued (team request 3 Dec 2026), then on to the next DR.
+ * Shift+Tab goes back the same way.
+ */
+function moveFocus(e: KeyboardEvent<HTMLInputElement>, di: number, ci: number, side: Side, nCols: number, nDrs: number) {
+  if (e.key !== 'Tab' && e.key !== 'Enter') return
+  const back = e.shiftKey
+  let [d, c, s] = [di, ci, side as Side]
+  if (!back) {
+    if (s === 'issued') s = 'returned'
+    else { s = 'issued'; c += 1; if (c >= nCols) { c = 0; d += 1 } }
+  } else {
+    if (s === 'returned') s = 'issued'
+    else { s = 'returned'; c -= 1; if (c < 0) { c = nCols - 1; d -= 1 } }
+  }
+  if (d < 0 || d >= nDrs) return
+  const next = document.querySelector<HTMLInputElement>(`input[data-cell="${d}|${c}|${s}"]`)
+  if (next) {
+    e.preventDefault()
+    next.focus()
+  }
 }
 
 function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash }: {
@@ -434,12 +458,12 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
     }
   }
   return (
-    <div className="card overflow-x-auto">
+    <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
       <table className="data-table">
-        <thead>
+        <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
           <GroupHeader cols={cols} lead={1} trail={7} />
           <tr>
-            <th className="sticky left-0 z-10 bg-white">DR</th>
+            <th className="sticky left-0 z-30 bg-white">DR</th>
             {cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
             <th className="text-right">Total M</th>
             <th className="text-right">Amount Rs</th>
@@ -447,14 +471,14 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
             <th className="text-right">FBR Rs</th>
           </tr>
           <tr className="text-xs text-slate-400">
-            <th className="sticky left-0 z-10 bg-white font-normal">BIZOM DD rate per M</th>
+            <th className="sticky left-0 z-30 bg-white font-normal">BIZOM DD rate per M</th>
             {cols.map((c) => <th key={c.key} className="text-right font-normal">{formatNumber(num(data.prices.DD?.[c.key]).toFixed(0))}</th>)}
             <th colSpan={7} />
           </tr>
           <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={7} />
         </thead>
         <tbody>
-          {data.drs.map((dr) => {
+          {data.drs.map((dr, di) => {
             const rowTotal = (side: Side) => cols.reduce((s, c) => s + num(iss[dr.id]?.[c.key]?.[side]), 0)
             const saleTotal = cols.reduce((s, c) => s + sale(dr.id, c.key), 0)
             const amount = cols.reduce((s, c) => s + sale(dr.id, c.key) * price(dr, 'RETAIL', c.key), 0)
@@ -475,7 +499,7 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
                         <span className="text-xs text-slate-500">{side === 'issued' ? 'Issued' : 'Returned'}</span>
                       </div>
                     </td>
-                    {cols.map((c) => {
+                    {cols.map((c, ci) => {
                       const value = iss[dr.id]?.[c.key]?.[side] ?? ''
                       const changed = num(value) !== num(original[dr.id]?.[c.key]?.[side])
                       return (
@@ -483,6 +507,9 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
                           <input
                             type="number" step="0.01" min="0" inputMode="decimal"
                             className={cellClass(changed)} value={value} placeholder="0"
+                            data-cell={`${di}|${ci}|${side}`}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onKeyDown={(e) => moveFocus(e, di, ci, side, cols.length, data.drs.length)}
                             onChange={(e) => onChange(dr.id, c.key, side, e.target.value)}
                           />
                         </td>
@@ -562,12 +589,12 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
   const grandAmount = data.drs.reduce(
     (s, dr) => s + cols.reduce((t, c) => t + num(grid[dr.id]?.[bucket]?.[c.key]) * price(dr, bucket, c.key), 0), 0)
   return (
-    <div className="card overflow-x-auto">
+    <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
       <table className="data-table">
-        <thead>
+        <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
           <GroupHeader cols={cols} lead={1} trail={2} />
           <tr>
-            <th className="sticky left-0 z-10 bg-white">DR</th>
+            <th className="sticky left-0 z-30 bg-white">DR</th>
             {cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
             <th className="text-right">Total M</th>
             <th className="text-right">Amount Rs</th>
