@@ -330,3 +330,110 @@ class MadamRegisterView(APIView):
             .order_by('-value')
         )
         return Response({'month': label, 'months': months, 'days': out, 'adjusted_stock': list(held)})
+
+
+# SD-20 columns, in the order of PTC's Daily Sales Register (distributor's
+# "S-D 20" / "TOTAL BRAND SUMMARY" sheets), mapped to our sale channels.
+SD20_SALE_COLUMNS = [
+    ('dsd', 'DSD Main Town', 'DD'),
+    ('vdsd', 'VDSD Main Town', 'VDD'),
+    ('scattered', 'Scattered W/S Main Town', 'WS'),
+    ('mandi', 'W/S Mandi', 'MANDI'),
+    ('village', 'W/S Village', 'VWS'),
+    ('army', 'Army / Outstation', None),   # distributor: stays empty (2 Dec 2026)
+    ('shop', 'Shop Sales', 'SHOP'),
+]
+
+
+class SD20View(APIView):
+    """
+    SD-20, PTC's Daily Sales Register (team request 30 Nov 2026), day by day
+    for one SKU or all: Balance, Received, Transfers, sales by channel (DSD /
+    VDSD / scattered / mandi / village / army / shop), total and to-date sales,
+    free/scheme stock, adjustments and closing balance, in M.
+
+    book=actual (default) is built from the sale file (actual book) and the
+    physical stock ledger of the Sargodha godown (incl. the Madam godown,
+    which is in the same building). book=company uses BIZOM sales instead,
+    the version PTC sees, so it can be matched with their company DSR.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from catalog.models import SKU
+        from warehouses.models import StockLedgerEntry, Warehouse
+
+        start, end, label, months = month_range(request)
+        book = 'company' if request.query_params.get('book') == 'company' else 'actual'
+        sku_param = request.query_params.get('sku', 'all')
+        skus = SKU.objects.all()
+        if sku_param in ('fmc', 'nc'):
+            skus = skus.filter(category=sku_param.upper())
+        elif sku_param != 'all':
+            skus = skus.filter(pk=sku_param)
+        sku_ids = list(skus.values_list('id', flat=True))
+        warehouses = list(Warehouse.objects.filter(code__in=['SGD-HQ', 'SGD-ADJ']).values_list('id', flat=True))
+
+        ledger = StockLedgerEntry.objects.filter(warehouse_id__in=warehouses, sku_id__in=sku_ids)
+        opening = ledger.filter(created_at__date__lt=start).aggregate(q=Sum('quantity_change'))['q'] or D0
+        opening += ledger.filter(created_at__date=start, entry_type=StockLedgerEntry.OPENING_BALANCE).aggregate(
+            q=Sum('quantity_change'))['q'] or D0
+        moves = defaultdict(lambda: defaultdict(lambda: D0))   # day -> kind -> M
+        for row in (ledger.filter(created_at__date__gte=start, created_at__date__lte=end)
+                    .exclude(entry_type=StockLedgerEntry.OPENING_BALANCE)
+                    .annotate(day=F('created_at__date')).values('day', 'entry_type')
+                    .annotate(q=Sum('quantity_change'))):
+            kind = {
+                StockLedgerEntry.PURCHASE_IN: 'received', StockLedgerEntry.PURCHASE_RETURN_OUT: 'received',
+                StockLedgerEntry.TRANSFER_IN: 'transfers', StockLedgerEntry.TRANSFER_OUT: 'transfers',
+                StockLedgerEntry.SALE_OUT: 'sales_ledger', StockLedgerEntry.SALE_RETURN_IN: 'sales_ledger',
+            }.get(row['entry_type'], 'adjustments')
+            moves[row['day']][kind] += row['q']
+
+        sales = defaultdict(lambda: defaultdict(lambda: D0))   # day -> channel -> M
+        if book == 'actual':
+            for row in (ActualSale.objects.filter(date__gte=start, date__lte=end, sku_id__in=sku_ids)
+                        .values('date', 'channel_type').annotate(q=Sum('quantity_m'))):
+                sales[row['date']][row['channel_type']] += row['q']
+        else:
+            channel = CompanyVsActualView.GROUPS['channel'][0]
+            for row in (_company_lines(start, end).filter(sku_id__in=sku_ids).annotate(ch=channel)
+                        .values('sales_order__order_date', 'ch').annotate(q=Sum('quantity'))):
+                sales[row['sales_order__order_date']][row['ch']] += row['q']
+
+        rows, balance, todate = [], opening, D0
+        totals = defaultdict(lambda: D0)
+        day = start
+        while day <= end:
+            m, s = moves[day], sales[day]
+            row = {'date': day.isoformat(), 'weekday': day.strftime('%A'), 'balance': balance,
+                   'received': m['received'], 'transfers': m['transfers']}
+            total = D0
+            for key, _label, ch in SD20_SALE_COLUMNS:
+                row[key] = s[ch] if ch else D0
+                total += row[key]
+            todate += total
+            row.update({'total_sales': total, 'todate_sales': todate, 'free_stock': D0,
+                        'adjustments': m['adjustments']})
+            if book == 'actual':
+                # Closing straight from the ledger, so it always equals the next day's balance.
+                closing = balance + m['received'] + m['transfers'] + m['sales_ledger'] + m['adjustments']
+                row['unposted_sales'] = total + m['sales_ledger']   # sale-file rows with no stock movement
+            else:
+                closing = balance + m['received'] + m['transfers'] - total + m['adjustments']
+            row['closing'] = closing
+            for key in ('received', 'transfers', 'total_sales', 'free_stock', 'adjustments',
+                        *[c[0] for c in SD20_SALE_COLUMNS]):
+                totals[key] += row[key]
+            rows.append(row)
+            balance = closing
+            day += datetime.timedelta(days=1)
+        totals.update({'balance': opening, 'closing': balance, 'todate_sales': todate})
+
+        sku_options = [{'id': s.id, 'name': s.name, 'brand': s.brand.name}
+                       for s in SKU.objects.select_related('brand').order_by('category', 'brand__name', 'name')]
+        return Response({
+            'month': label, 'months': months, 'book': book, 'sku': sku_param, 'skus': sku_options,
+            'sale_columns': [{'key': k, 'label': lbl} for k, lbl, _ch in SD20_SALE_COLUMNS],
+            'rows': rows, 'totals': totals,
+        })

@@ -9,6 +9,7 @@ import DashboardPage from './pages/DashboardPage'
 import HRPage from './pages/HRPage'
 import LoginPage from './pages/LoginPage'
 import PayoutPage from './pages/PayoutPage'
+import SD20Page from './pages/SD20Page'
 import PurchaseOrdersPage from './pages/PurchaseOrdersPage'
 import SalesEntryPage from './pages/SalesEntryPage'
 import SalesOrdersPage from './pages/SalesOrdersPage'
@@ -32,6 +33,7 @@ export default function App() {
       <Route path="/sales-entry" element={<PrivateRoute><SalesEntryPage /></PrivateRoute>} />
       <Route path="/settlements" element={<PrivateRoute><SettlementsPage /></PrivateRoute>} />
       <Route path="/dr-payout" element={<PrivateRoute><PayoutPage /></PrivateRoute>} />
+      <Route path="/sd20" element={<PrivateRoute><SD20Page /></PrivateRoute>} />
       <Route path="/catalog" element={<PrivateRoute><CatalogPage /></PrivateRoute>} />
       <Route path="/warehouses" element={<PrivateRoute><WarehousesPage /></PrivateRoute>} />
       <Route path="/purchase-orders" element={<PrivateRoute><PurchaseOrdersPage /></PrivateRoute>} />
