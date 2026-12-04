@@ -38,6 +38,7 @@ class Command(BaseCommand):
             'expense_accounts': manual.get('expense_accounts', []),
             'expense_labels': manual.get('expense_labels', {}),
             'new_skus': manual.get('new_skus', []),
+            'depot_transfers_in': manual.get('depot_transfers_in', []),
         }
         for spec in manual.get('targets', []):
             rows = read_targets(os.path.join(opts['source'], spec['file']))

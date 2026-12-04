@@ -164,6 +164,7 @@ class UpdateApplier:
         self._inactive()
         self._renames()
         self._new_skus()
+        self._depot_transfers()
         self._prices()
         self._channels()
         self._targets()
@@ -202,7 +203,10 @@ class UpdateApplier:
 
         made = []
         for spec in self.u.get('new_skus', []):
-            if SKU.objects.filter(bizom_name=spec['bizom_name']).exists():
+            existing = SKU.objects.filter(bizom_name=spec['bizom_name']).first()
+            if existing:
+                retail, scattered = spec.get('commission', [0, 0])
+                CommissionRate.objects.filter(sku=existing).update(retail_per_m=retail, scattered_per_m=scattered)
                 continue
             brand = Brand.objects.filter(name=spec['brand']).first() or Brand.objects.create(
                 name=spec['brand'], code=re.sub(r'[^A-Z]', '', spec['brand'].upper())[:12] or 'BRAND')
@@ -227,6 +231,37 @@ class UpdateApplier:
         if self.u.get('new_skus'):
             self.log(f'New SKUs: {", ".join(made) or "none (already there)"}')
         self.result['new_skus'] = made
+
+    def _depot_transfers(self):
+        """
+        Stock received from another depot (e.g. from Pindi, 9 Sep 2026): a TRANSFER_IN on the
+        Sargodha godown's stock ledger, once per reference. Stock only: how it is settled with the
+        sending depot is not known yet, so nothing is posted to the accounts.
+        """
+        from catalog.models import SKU
+        from warehouses.models import StockLedgerEntry, StockLevel, Warehouse
+
+        hq = Warehouse.objects.filter(is_head_office=True).first()
+        done = []
+        for spec in self.u.get('depot_transfers_in', []):
+            day = datetime.date.fromisoformat(spec['date'])
+            for i, (sku_name, qty) in enumerate(spec['lines']):
+                ref = f"{spec['reference']}-{i + 1}"
+                if StockLedgerEntry.objects.filter(reference=ref).exists():
+                    continue
+                sku = SKU.objects.get(bizom_name=sku_name)
+                entry = StockLedgerEntry.objects.create(
+                    warehouse=hq, sku=sku, entry_type=StockLedgerEntry.TRANSFER_IN,
+                    quantity_change=Decimal(str(qty)), reference=ref, created_by=self.owner,
+                    notes=f"Depot transfer from {spec['from']}",
+                )
+                StockLedgerEntry.objects.filter(pk=entry.pk).update(
+                    created_at=timezone.make_aware(datetime.datetime.combine(day, datetime.time(9))))
+                done.append(f'{sku_name} {qty} M')
+        if done:
+            StockLevel.rebuild_from_ledger()
+        if self.u.get('depot_transfers_in'):
+            self.log(f'Depot transfers in: {", ".join(done) or "already recorded"}')
 
     def _prices(self):
         from catalog.models import SKU, ChannelPrice
