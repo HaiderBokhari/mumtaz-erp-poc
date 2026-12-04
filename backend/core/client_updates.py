@@ -207,6 +207,13 @@ class UpdateApplier:
             if existing:
                 retail, scattered = spec.get('commission', [0, 0])
                 CommissionRate.objects.filter(sku=existing).update(retail_per_m=retail, scattered_per_m=scattered)
+                cost = Decimal(str(spec.get('cost_rate', spec['rate'])))
+                if existing.current_cost_price != cost:
+                    existing.current_cost_price = cost
+                    existing.save(update_fields=['current_cost_price'])
+                    CostPriceHistory.objects.create(sku=existing, cost_price=cost, changed_by=self.owner,
+                                                    note=spec.get('note', ''), effective_from=timezone.now())
+                    made.append(f"{spec['bizom_name']} cost {cost}")
                 continue
             brand = Brand.objects.filter(name=spec['brand']).first() or Brand.objects.create(
                 name=spec['brand'], code=re.sub(r'[^A-Z]', '', spec['brand'].upper())[:12] or 'BRAND')
