@@ -320,3 +320,66 @@ class StockAdjustment(models.Model):
                 narration=f'{self.get_reason_display()}: {self.sku.code} @ {self.warehouse.name}',
                 reference=self.ptc_claim_reference, created_by=user,
             )
+
+
+class GodownMovement(models.Model):
+    """
+    A line on the distributor's daily godown sheet that the sales entry doesn't
+    already give (team requests 3 and 11 Dec 2026): PTC receipts, free/scheme
+    stock, depot transfers, D&D, missing stock from CBC, swap, and the reasons
+    for a physical-count difference (issued to TSM, stolen, count correction,
+    other). One running total per date, SKU and kind; a change posts only the
+    difference to the stock ledger (append-only) and, valued at cost, to the
+    accounts. See warehouses.godown.
+    """
+
+    KIND_PTC = 'PTC_RECEIVED'
+    KIND_FREE = 'FREE_STOCK'
+    KIND_DEPOT_IN = 'DEPOT_IN'
+    KIND_DEPOT_OUT = 'DEPOT_OUT'
+    KIND_DND = 'DND'
+    KIND_MISSING_CBC = 'MISSING_CBC'
+    KIND_SWAP = 'SWAP'
+    KIND_TSM = 'TSM_ISSUE'
+    KIND_STOLEN = 'STOLEN'
+    KIND_COUNT = 'COUNT_CORRECTION'
+    KIND_OTHER = 'OTHER'
+    KIND_CHOICES = [
+        (KIND_PTC, 'Received from PTC'), (KIND_FREE, 'Free / scheme stock'),
+        (KIND_DEPOT_IN, 'Depot transfer in'), (KIND_DEPOT_OUT, 'Depot transfer out'),
+        (KIND_DND, 'D&D (damaged)'), (KIND_MISSING_CBC, 'Missing stock from CBC'), (KIND_SWAP, 'Swap'),
+        (KIND_TSM, 'Issued to TSM'), (KIND_STOLEN, 'Stolen'), (KIND_COUNT, 'Count correction'),
+        (KIND_OTHER, 'Other'),
+    ]
+
+    date = models.DateField(db_index=True)
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='godown_movements')
+    sku = models.ForeignKey('catalog.SKU', on_delete=models.PROTECT, related_name='godown_movements')
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3, help_text='Signed, in M: + into the godown, - out.')
+    note = models.CharField(max_length=255, blank=True)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'warehouse', 'sku', 'kind']
+        ordering = ['-date', 'sku', 'kind']
+
+    def __str__(self):
+        return f'{self.date} {self.sku} {self.kind} {self.quantity}'
+
+
+class GodownCount(models.Model):
+    """Physical count of the godown at day end, per SKU, in M (Kamran's reconciliation)."""
+
+    date = models.DateField(db_index=True)
+    warehouse = models.ForeignKey(Warehouse, on_delete=models.PROTECT, related_name='godown_counts')
+    sku = models.ForeignKey('catalog.SKU', on_delete=models.PROTECT, related_name='godown_counts')
+    counted = models.DecimalField(max_digits=14, decimal_places=3)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'warehouse', 'sku']

@@ -1,3 +1,6 @@
+from rest_framework.permissions import SAFE_METHODS, BasePermission
+from rest_framework.views import APIView
+from django.utils import timezone
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -100,3 +103,44 @@ class StockAdjustmentViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         adjustment = serializer.save(created_by=self.request.user)
         adjustment.apply(user=self.request.user)
+
+
+class GodownSheetPermission(BasePermission):
+    """Anyone who can see stock may read the sheet; saving needs the stock-adjustment right."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser:
+            return True
+        if request.method in SAFE_METHODS:
+            return user.has_perm('warehouses.view_godownmovement')
+        return user.has_perm('warehouses.add_godownmovement')
+
+
+class GodownSheetView(APIView):
+    """Daily godown sheet (see warehouses.godown). GET ?date=; POST {date, values, counts, notes}."""
+    permission_classes = [GodownSheetPermission]
+
+    def _day(self, raw):
+        import datetime
+        return datetime.date.fromisoformat(raw or timezone.localdate().isoformat())
+
+    def get(self, request):
+        from .godown import day_sheet
+        try:
+            day = self._day(request.query_params.get('date'))
+        except ValueError:
+            return Response({'detail': 'date must be YYYY-MM-DD'}, status=400)
+        return Response(day_sheet(day))
+
+    def post(self, request):
+        from .godown import day_sheet, save_day
+        try:
+            day = self._day(request.data.get('date'))
+            summary = save_day(day, request.data.get('values'), request.data.get('counts'), request.user,
+                               request.data.get('notes'))
+        except (ValueError, ArithmeticError) as exc:
+            return Response({'detail': f'Could not save: {exc}'}, status=400)
+        return Response({**day_sheet(day), 'saved': summary})

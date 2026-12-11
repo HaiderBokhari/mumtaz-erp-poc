@@ -3,7 +3,7 @@ import api from '../api/client'
 import { formatMoney, formatNumber } from '../utils/format'
 
 type Bucket = 'RETAIL' | 'SCATTERED'
-type Mode = 'ISSUANCE' | Bucket
+type Mode = 'ISSUANCE' | Bucket | 'CLOSING'
 type Section = 'FMC' | 'NC'
 type Slot = 'amount' | 'ttp' | 'wholesale' | 'incentive'
 type Dash = Record<string, Partial<Record<Slot, string>>>
@@ -34,6 +34,7 @@ interface DayResponse {
 
 const MODE_LABELS: Record<Mode, string> = {
   ISSUANCE: 'Issuance & Return',
+  CLOSING: 'Closing DSR',
   RETAIL: 'Sold in retail',
   SCATTERED: 'Sold in scattered wholesale',
 }
@@ -298,7 +299,7 @@ export default function SalesEntryPage() {
 
       <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-200 no-print">
         <div className="flex gap-1">
-          {(['ISSUANCE', ...BUCKETS] as Mode[]).map((m) => (
+          {(['ISSUANCE', ...BUCKETS, 'CLOSING'] as Mode[]).map((m) => (
             <button
               key={m}
               onClick={() => setMode(m)}
@@ -312,7 +313,9 @@ export default function SalesEntryPage() {
         </div>
       </div>
 
-      {mode === 'ISSUANCE' ? (
+      {mode === 'CLOSING' ? (
+        <ClosingDSR date={date} cols={cols} refreshKey={data.date + JSON.stringify(data.values).length} />
+      ) : mode === 'ISSUANCE' ? (
         <IssuanceTable
           data={data} cols={cols} iss={iss} original={issOriginal} price={price} onChange={setIssCell}
           dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} colByChannel={colByChannel}
@@ -320,9 +323,9 @@ export default function SalesEntryPage() {
         />
       ) : (
         <BucketTable
-          data={data} cols={cols} bucket={mode} grid={grid} original={original} price={price}
+          data={data} cols={cols} bucket={mode as Bucket} grid={grid} original={original} price={price}
           colByChannel={colByChannel}
-          onChange={(drId, key, value) => setCell(drId, mode, key, value)}
+          onChange={(drId, key, value) => setCell(drId, mode as Bucket, key, value)}
         />
       )}
 
@@ -395,23 +398,46 @@ function DRCell({ dr }: { dr: DR }) {
 }
 
 /**
- * Tab / Enter in the issuance sheet go Issued -> Returned of the same brand ->
- * the next brand's Issued (team request 3 Dec 2026), then on to the next DR.
- * Shift+Tab goes back the same way.
+ * Keyboard moves in the issuance sheet (team requests 3 and 11 Dec 2026):
+ * Tab / Enter go Issued -> Returned of the same brand -> the next brand's Issued;
+ * arrow keys move like a spreadsheet: left / right between brands, up / down
+ * between Issued and Returned and on to the next or previous DR.
  */
 function moveFocus(e: KeyboardEvent<HTMLInputElement>, di: number, ci: number, side: Side, nCols: number, nDrs: number) {
-  if (e.key !== 'Tab' && e.key !== 'Enter') return
-  const back = e.shiftKey
   let [d, c, s] = [di, ci, side as Side]
-  if (!back) {
-    if (s === 'issued') s = 'returned'
-    else { s = 'issued'; c += 1; if (c >= nCols) { c = 0; d += 1 } }
-  } else {
-    if (s === 'returned') s = 'issued'
-    else { s = 'returned'; c -= 1; if (c < 0) { c = nCols - 1; d -= 1 } }
-  }
-  if (d < 0 || d >= nDrs) return
+  if (e.key === 'Tab' || e.key === 'Enter') {
+    if (!e.shiftKey) {
+      if (s === 'issued') s = 'returned'
+      else { s = 'issued'; c += 1; if (c >= nCols) { c = 0; d += 1 } }
+    } else {
+      if (s === 'returned') s = 'issued'
+      else { s = 'returned'; c -= 1; if (c < 0) { c = nCols - 1; d -= 1 } }
+    }
+  } else if (e.key === 'ArrowRight') c += 1
+  else if (e.key === 'ArrowLeft') c -= 1
+  else if (e.key === 'ArrowDown') { if (s === 'issued') s = 'returned'; else { s = 'issued'; d += 1 } }
+  else if (e.key === 'ArrowUp') { if (s === 'returned') s = 'issued'; else { s = 'returned'; d -= 1 } }
+  else return
+  if (e.key.startsWith('Arrow')) e.preventDefault()   // arrows never change the number
+  if (d < 0 || d >= nDrs || c < 0 || c >= nCols) return
   const next = document.querySelector<HTMLInputElement>(`input[data-cell="${d}|${c}|${s}"]`)
+  if (next) {
+    e.preventDefault()
+    next.focus()
+  }
+}
+
+/** Arrow keys / Enter in the retail and scattered sheets: one row per DR. */
+function moveGridFocus(e: KeyboardEvent<HTMLInputElement>, di: number, ci: number, nCols: number, nDrs: number) {
+  let [d, c] = [di, ci]
+  if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey)) c += 1
+  else if (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) c -= 1
+  else if (e.key === 'ArrowDown' || e.key === 'Enter') d += 1
+  else if (e.key === 'ArrowUp') d -= 1
+  else return
+  if (e.key.startsWith('Arrow')) e.preventDefault()
+  if (d < 0 || d >= nDrs || c < 0 || c >= nCols) return
+  const next = document.querySelector<HTMLInputElement>(`input[data-gcell="${d}|${c}"]`)
   if (next) {
     e.preventDefault()
     next.focus()
@@ -602,20 +628,23 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
           <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={2} />
         </thead>
         <tbody>
-          {data.drs.map((dr) => {
+          {data.drs.map((dr, di) => {
             const row = grid[dr.id]?.[bucket] ?? {}
             const rowTotal = cols.reduce((sum, c) => sum + num(row[c.key]), 0)
             const amount = cols.reduce((sum, c) => sum + num(row[c.key]) * price(dr, bucket, c.key), 0)
             return (
               <tr key={dr.id}>
                 <td className="sticky left-0 z-10 bg-white whitespace-nowrap"><DRCell dr={dr} /></td>
-                {cols.map((c) => {
+                {cols.map((c, ci) => {
                   const changed = num(row[c.key]) !== num(original[dr.id]?.[bucket]?.[c.key])
                   return (
                     <td key={c.key} className="px-1 py-1">
                       <input
                         type="number" step="0.01" inputMode="decimal"
                         className={cellClass(changed)} value={row[c.key] ?? ''} placeholder="0"
+                        data-gcell={`${di}|${ci}`}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onKeyDown={(e) => moveGridFocus(e, di, ci, cols.length, data.drs.length)}
                         onChange={(e) => onChange(dr.id, c.key, e.target.value)}
                       />
                     </td>
@@ -638,6 +667,82 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
           </tr>
         </tfoot>
       </table>
+    </div>
+  )
+}
+
+
+type GodownCell = Record<string, string> & { channels?: Record<string, string> }
+
+/**
+ * BIZOM closing DSR for the day (team request 11 Dec 2026), in the rows of the
+ * distributor's "Closing DSR" sheet, from saved sales and the godown sheet.
+ */
+function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; refreshKey: string }) {
+  const [cells, setCells] = useState<Record<string, GodownCell> | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    setError('')
+    api.get<{ cells: Record<string, GodownCell> }>('godown-sheet/', { params: { date } })
+      .then((res) => setCells(res.data.cells))
+      .catch(() => setError('Could not load the closing figures.'))
+  }, [date, refreshKey])
+  if (error) return <div className="text-red-600 text-sm">{error}</div>
+  if (!cells) return <div className="text-slate-500 text-sm">Loading...</div>
+  const ch = (c: string, k: string) => num(cells[c]?.channels?.[k])
+  const v = (c: string, k: string) => num(cells[c]?.[k])
+  const totalSale = (c: string) => ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP'].reduce((s, k) => s + ch(c, k), 0)
+  const rows: { label: string; get?: (c: string) => number; strong?: boolean; pending?: boolean }[] = [
+    { label: 'Opening balance', get: (c) => v(c, 'opening'), strong: true },
+    { label: 'Received (PTC)', get: (c) => v(c, 'PTC_RECEIVED') + v(c, 'po_received') },
+    { label: 'DD sale total', get: (c) => ch(c, 'DD') },
+    { label: 'VDD sale total', get: (c) => ch(c, 'VDD') },
+    { label: 'DD W/S total (urban scattered)', get: (c) => ch(c, 'WS') },
+    { label: 'Mandi', get: (c) => ch(c, 'MANDI') },
+    { label: 'VDD W/S total (rural scattered)', get: (c) => ch(c, 'VWS') },
+    { label: 'Shop sale', get: (c) => ch(c, 'SHOP') },
+    { label: 'Transfer', get: (c) => v(c, 'DEPOT_IN') + v(c, 'DEPOT_OUT') + v(c, 'other_transfers') },
+    { label: 'Total sale', get: totalSale, strong: true },
+    { label: 'Free stock', get: (c) => v(c, 'FREE_STOCK') },
+    { label: 'D&D', get: (c) => Math.abs(v(c, 'DND')) },
+    { label: 'Short outer (missing from CBC)', get: (c) => Math.abs(v(c, 'MISSING_CBC')) },
+    { label: 'Trade offer', pending: true },
+    { label: 'CAP RICH', pending: true },
+    { label: 'Redemption', pending: true },
+    { label: 'Dhaba activity', pending: true },
+    { label: 'Closing balance', get: (c) => v(c, 'closing'), strong: true },
+  ]
+  const fmt = (n: number) => (Math.abs(n) < 0.0005 ? '' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
+  return (
+    <div className="space-y-2">
+      <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
+        <table className="data-table text-sm">
+          <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
+            <GroupHeader cols={cols} lead={1} trail={1} />
+            <tr>
+              <th className="sticky left-0 z-30 bg-white">Closing DSR · {date}</th>
+              {cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
+              <th className="text-right">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const total = r.get ? cols.reduce((s, c) => s + r.get!(c.key), 0) : 0
+              return (
+                <tr key={r.label} className={r.strong ? 'bg-slate-50 font-semibold' : r.pending ? 'text-slate-400' : ''}>
+                  <td className={`sticky left-0 z-10 whitespace-nowrap ${r.strong ? 'bg-slate-50' : 'bg-white'}`}>{r.label}</td>
+                  {cols.map((c) => <td key={c.key} className="text-right">{r.get ? fmt(r.get(c.key)) : ''}</td>)}
+                  <td className="text-right font-medium">{r.pending ? <span className="text-xs">waiting for details</span> : fmt(total)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-slate-500">
+        From saved sales and the Godown Sheet for this day (save the sales first). Opening and closing are the physical
+        godown stock. Trade offer, CAP RICH, Redemption and Dhaba activity will be added once we know what goes in them.
+      </p>
     </div>
   )
 }

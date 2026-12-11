@@ -1,0 +1,261 @@
+"""
+The distributor's daily godown sheet (team requests 3 and 11 Dec 2026), date by
+date, one column per brand / Velo SKU like the sales entry sheet:
+
+    Opening (physical stock: Sargodha godown incl. the Madam stock kept there)
+    + Received from PTC          (entered here)   + PTC purchase orders received (system)
+    + Free / scheme stock         (entered here)
+    + Depot transfer in / - out   (entered here)  +/- other transfers (system)
+    - Issued to DRs, + Returned by DRs            (from the sales entry)
+    - Sales entered directly (no issuance)        (from the sales entry)
+    - RTFs, - Shop sale                           (from the sales entry, by device)
+    - D&D, - Missing stock from CBC, +/- Swap     (entered here)
+    = System closing
+    Physical count (entered here), Difference = count - system closing
+    Reasons for the difference: issued to TSM, stolen, count correction, other
+    Unexplained = difference - reasons;  Closing = system closing + reasons
+
+Lines entered here are GodownMovement totals; saving posts only the change to the
+stock ledger (append-only) and, at cost, to the accounts. The same day figures,
+with sales by channel, make the BIZOM closing DSR (closing_dsr).
+"""
+import datetime
+from collections import defaultdict
+from decimal import Decimal
+
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.db import transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from accounting.models import ChartOfAccount, JournalEntry, Party
+
+from .models import GodownCount, GodownMovement, StockLedgerEntry, Warehouse
+
+D0 = Decimal('0')
+M = GodownMovement
+
+# kind -> (sign of a positive entry, ledger entry type)
+KIND_EFFECT = {
+    M.KIND_PTC: (1, StockLedgerEntry.PURCHASE_IN),
+    M.KIND_FREE: (1, StockLedgerEntry.ADJUSTMENT),
+    M.KIND_DEPOT_IN: (1, StockLedgerEntry.TRANSFER_IN),
+    M.KIND_DEPOT_OUT: (-1, StockLedgerEntry.TRANSFER_OUT),
+    M.KIND_DND: (-1, StockLedgerEntry.ADJUSTMENT),
+    M.KIND_MISSING_CBC: (-1, StockLedgerEntry.ADJUSTMENT),
+    M.KIND_SWAP: (0, StockLedgerEntry.ADJUSTMENT),      # 0 = signed as entered
+    M.KIND_TSM: (-1, StockLedgerEntry.ADJUSTMENT),
+    M.KIND_STOLEN: (-1, StockLedgerEntry.ADJUSTMENT),
+    M.KIND_COUNT: (0, StockLedgerEntry.ADJUSTMENT),
+    M.KIND_OTHER: (0, StockLedgerEntry.ADJUSTMENT),
+}
+REASON_KINDS = [M.KIND_TSM, M.KIND_STOLEN, M.KIND_COUNT, M.KIND_OTHER]
+REF_PREFIX = 'GDN'
+
+
+def _q3(v):
+    return Decimal(v).quantize(Decimal('0.001'))
+
+
+def _warehouses():
+    hq = Warehouse.objects.filter(is_head_office=True).first()
+    adj = Warehouse.objects.filter(code='SGD-ADJ').first()
+    return hq, [w.id for w in (hq, adj) if w]
+
+
+def _columns():
+    from catalog.models import SKU
+    from distribution.actual_entry import column_matches, entry_columns
+
+    columns = entry_columns()
+    skus = list(SKU.objects.all())
+    sku_col, col_sku = {}, {}
+    for c in columns:
+        for sku in skus:
+            if column_matches(c, sku.bizom_name or sku.name, sku.category):
+                sku_col[sku.id] = c['key']
+                col_sku.setdefault(c['key'], sku)
+    return columns, sku_col, col_sku
+
+
+def _dr_groups():
+    """DR users by device type: RTF (company staff on the shop device), shop device, other DRs."""
+    groups = {}
+    for u in User.objects.filter(groups__name=settings.ROLE_DR).select_related('profile'):
+        code = getattr(u.profile, 'dr_code', '') or ''
+        if '_RTF' in code:
+            groups[u.id] = 'rtf'
+        elif getattr(u.profile, 'sales_channel', '') == 'SHOP':
+            groups[u.id] = 'shop'
+        else:
+            groups[u.id] = 'dr'
+    return groups
+
+
+def day_sheet(day):
+    from distribution.models import ActualSale, DRIssuance
+
+    hq, wh_ids = _warehouses()
+    columns, sku_col, col_sku = _columns()
+    rows = defaultdict(lambda: defaultdict(lambda: D0))   # row key -> column key -> M
+
+    ledger = StockLedgerEntry.objects.filter(warehouse_id__in=wh_ids, sku_id__in=list(sku_col))
+    for r in (ledger.filter(created_at__date__lt=day).values('sku_id').annotate(q=Sum('quantity_change'))):
+        rows['opening'][sku_col[r['sku_id']]] += r['q']
+    for r in (ledger.filter(created_at__date=day, entry_type=StockLedgerEntry.OPENING_BALANCE)
+              .values('sku_id').annotate(q=Sum('quantity_change'))):
+        rows['opening'][sku_col[r['sku_id']]] += r['q']
+
+    # System movements on the day not entered on this sheet.
+    for r in (ledger.filter(created_at__date=day).exclude(entry_type=StockLedgerEntry.OPENING_BALANCE)
+              .exclude(reference__startswith=REF_PREFIX).values('sku_id', 'entry_type')
+              .annotate(q=Sum('quantity_change'))):
+        col = sku_col[r['sku_id']]
+        t = r['entry_type']
+        if t in (StockLedgerEntry.PURCHASE_IN, StockLedgerEntry.PURCHASE_RETURN_OUT):
+            rows['po_received'][col] += r['q']
+        elif t in (StockLedgerEntry.TRANSFER_IN, StockLedgerEntry.TRANSFER_OUT):
+            rows['other_transfers'][col] += r['q']
+        elif t in (StockLedgerEntry.SALE_OUT, StockLedgerEntry.SALE_RETURN_IN):
+            rows['ledger_sales'][col] += r['q']
+        else:
+            rows['other_adjustments'][col] += r['q']
+
+    # This sheet's own lines.
+    for mv in M.objects.filter(date=day, sku_id__in=list(sku_col)):
+        rows[mv.kind][sku_col[mv.sku_id]] += mv.quantity
+
+    # From the sales entry, by device type.
+    groups = _dr_groups()
+    by_group_sales = defaultdict(lambda: defaultdict(lambda: D0))
+    channel_sales = defaultdict(lambda: defaultdict(lambda: D0))
+    for r in (ActualSale.objects.filter(date=day, sku_id__in=list(sku_col))
+              .values('dr_id', 'sku_id', 'channel_type').annotate(q=Sum('quantity_m'))):
+        col = sku_col[r['sku_id']]
+        by_group_sales[groups.get(r['dr_id'], 'dr')][col] += r['q']
+        channel_sales[r['channel_type'] or 'DD'][col] += r['q']
+    for iss in DRIssuance.objects.filter(date=day):
+        if groups.get(iss.dr_id, 'dr') != 'dr':
+            continue
+        rows['issued'][iss.column] += iss.issued_m
+        rows['returned'][iss.column] += iss.returned_m
+    for col in set(by_group_sales['dr']) | set(rows['issued']) | set(rows['returned']):
+        rows['direct_sales'][col] = by_group_sales['dr'][col] - (rows['issued'][col] - rows['returned'][col])
+    rows['rtf'] = by_group_sales['rtf']
+    rows['shop_sale'] = by_group_sales['shop']
+
+    counts = {sku_col[c.sku_id]: c.counted for c in GodownCount.objects.filter(date=day, sku_id__in=list(sku_col))}
+    out = {}
+    for c in columns:
+        k = c['key']
+        g = lambda key: rows[key][k]  # noqa: E731
+        reasons = sum((g(kind) for kind in REASON_KINDS), D0)
+        # Ledger-based: everything that moved today except the reasons for the difference.
+        system_closing = (g('opening') + g('po_received') + g('other_transfers') + g('ledger_sales')
+                          + g('other_adjustments')
+                          + sum((g(kind) for kind in KIND_EFFECT if kind not in REASON_KINDS), D0))
+        cell = {key: str(rows[key][k]) for key in (
+            'opening', 'po_received', 'other_transfers', 'other_adjustments', 'issued', 'returned',
+            'direct_sales', 'rtf', 'shop_sale', *KIND_EFFECT)}
+        cell['system_closing'] = str(system_closing)
+        cell['closing'] = str(system_closing + reasons)
+        if k in counts:
+            diff = counts[k] - system_closing
+            cell.update({'count': str(counts[k]), 'difference': str(diff), 'unexplained': str(diff - reasons)})
+        cell['channels'] = {ch: str(v[k]) for ch, v in channel_sales.items() if v[k]}
+        out[k] = cell
+    return {
+        'date': day.isoformat(),
+        'warehouse': hq.name if hq else '',
+        'columns': [{x: c[x] for x in ('key', 'label', 'section', 'group')} for c in columns],
+        'cells': out,
+        'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT[k][0], 'reason': k in REASON_KINDS}
+                  for k, lbl in M.KIND_CHOICES],
+    }
+
+
+def _party(name, party_type):
+    party, _ = Party.objects.get_or_create(name=name, defaults={'party_type': party_type})
+    return party
+
+
+def _post_value(kind, sku, delta, day, reference, user, note):
+    """Value the change at cost and post it (append-only; a negative change reverses)."""
+    value = (abs(delta) * sku.current_cost_price).quantize(Decimal('0.01'))
+    if not value:
+        return
+    inv = ChartOfAccount.INVENTORY
+    if kind == M.KIND_PTC:
+        other = {'account': ChartOfAccount.ACCOUNTS_PAYABLE,
+                 'party': _party('Pakistan Tobacco Company (PTC)', Party.SUPPLIER)}
+    elif kind == M.KIND_FREE:
+        income, _ = ChartOfAccount.objects.get_or_create(
+            code='4100', defaults={'name': 'Trade incentive from PTC', 'account_type': ChartOfAccount.TYPE_INCOME,
+                                   'group': ChartOfAccount.get(ChartOfAccount.SALES_REVENUE).group})
+        other = {'account': income}
+    elif kind in (M.KIND_DEPOT_IN, M.KIND_DEPOT_OUT):
+        other = {'account': ChartOfAccount.ACCOUNTS_PAYABLE if kind == M.KIND_DEPOT_IN
+                 else ChartOfAccount.ACCOUNTS_RECEIVABLE,
+                 'party': _party(f"Depot: {note or 'other depot'}", Party.SUPPLIER)}
+    else:
+        other = {'account': ChartOfAccount.INVENTORY_ADJUSTMENTS}
+    stock_up = delta > 0
+    lines = ([{'account': inv, 'debit': value}, {**other, 'credit': value}] if stock_up
+             else [{**other, 'debit': value}, {'account': inv, 'credit': value}])
+    JournalEntry.create_posted(
+        source=JournalEntry.SOURCE_STOCK_ADJUSTMENT, date=day, reference=reference, lines=lines,
+        narration=f"Godown sheet: {dict(M.KIND_CHOICES)[kind]} {sku.code} {delta:+} M", created_by=user,
+    )
+
+
+@transaction.atomic
+def save_day(day, values, counts, user, notes=None):
+    """
+    values: {column_key: {kind: M}} (the total for the day; a sign is applied for
+    one-way kinds, signed kinds take the number as entered). counts: {column_key: M or ''}.
+    """
+    hq, _ = _warehouses()
+    _, _, col_sku = _columns()
+    notes = notes or {}
+    changed = 0
+    for col, kinds in (values or {}).items():
+        sku = col_sku.get(col)
+        if sku is None:
+            continue
+        for kind, raw in kinds.items():
+            if kind not in KIND_EFFECT:
+                continue
+            sign, entry_type = KIND_EFFECT[kind]
+            qty = _q3(raw or 0)
+            target = qty * sign if sign else qty
+            row = M.objects.filter(date=day, warehouse=hq, sku=sku, kind=kind).first()
+            old = row.quantity if row else D0
+            delta = target - old
+            if not delta:
+                continue
+            note = notes.get(kind, '') or (row.note if row else '')
+            if row:
+                row.quantity, row.note, row.updated_by = target, note, user
+                row.save()
+            else:
+                M.objects.create(date=day, warehouse=hq, sku=sku, kind=kind, quantity=target, note=note, updated_by=user)
+            reference = f'{REF_PREFIX}-{day:%Y%m%d}-{kind}'
+            entry = StockLedgerEntry.objects.create(
+                warehouse=hq, sku=sku, entry_type=entry_type, quantity_change=delta, reference=reference,
+                created_by=user, notes=f"Godown sheet: {dict(M.KIND_CHOICES)[kind]}" + (f' ({note})' if note else ''),
+            )
+            StockLedgerEntry.objects.filter(pk=entry.pk).update(
+                created_at=timezone.make_aware(datetime.datetime.combine(day, datetime.time(20))))
+            _post_value(kind, sku, delta, day, reference, user, note)
+            changed += 1
+    for col, raw in (counts or {}).items():
+        sku = col_sku.get(col)
+        if sku is None:
+            continue
+        if raw in (None, ''):
+            GodownCount.objects.filter(date=day, warehouse=hq, sku=sku).delete()
+        else:
+            GodownCount.objects.update_or_create(date=day, warehouse=hq, sku=sku,
+                                                 defaults={'counted': _q3(raw), 'updated_by': user})
+    return {'rows_changed': changed}

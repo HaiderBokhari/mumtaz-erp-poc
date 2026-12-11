@@ -22,6 +22,7 @@ ROLE_MODEL_PERMISSIONS = {
         ('warehouses', 'warehouse'): 'all', ('warehouses', 'stocklevel'): 'view',
         ('warehouses', 'stockledgerentry'): 'view', ('warehouses', 'stocktransfer'): 'all',
         ('warehouses', 'stockadjustment'): 'all', ('warehouses', 'safetystocklevel'): 'all',
+        ('warehouses', 'godownmovement'): 'all', ('warehouses', 'godowncount'): 'all',
         ('purchasing', 'purchaseorder'): 'all', ('purchasing', 'purchasereturn'): 'all',
         ('distribution', 'shop'): 'all', ('distribution', 'salesorder'): 'all',
         ('distribution', 'salesreturn'): 'all', ('distribution', 'paymentreceipt'): 'all',
@@ -43,6 +44,7 @@ ROLE_MODEL_PERMISSIONS = {
         ('distribution', 'paymentreceipt'): {'add', 'view'},
         ('distribution', 'salestarget'): {'add', 'change', 'view'},
         ('distribution', 'drsettlement'): 'view', ('distribution', 'actualsale'): 'view',
+        ('warehouses', 'godownmovement'): 'view', ('warehouses', 'godowncount'): 'view',
         ('hr', 'employee'): 'view', ('hr', 'leaverequest'): {'add', 'change', 'view'},
     },
     settings.ROLE_SALES_MANAGER: {
@@ -54,6 +56,7 @@ ROLE_MODEL_PERMISSIONS = {
         ('distribution', 'salesreturn'): 'all', ('distribution', 'paymentreceipt'): 'all',
         ('distribution', 'salestarget'): 'all',
         ('distribution', 'drsettlement'): 'all', ('distribution', 'actualsale'): 'all',
+        ('warehouses', 'godownmovement'): 'view', ('warehouses', 'godowncount'): 'view',
         ('hr', 'employee'): 'view',
         ('accounting', 'party'): 'view', ('accounting', 'voucher'): 'view',
         ('accounting', 'journalentry'): 'view',
@@ -64,6 +67,7 @@ ROLE_MODEL_PERMISSIONS = {
         ('warehouses', 'stockledgerentry'): 'view',
         ('warehouses', 'stocktransfer'): 'all', ('warehouses', 'stockadjustment'): 'all',
         ('warehouses', 'safetystocklevel'): {'add', 'change', 'view'},
+        ('warehouses', 'godownmovement'): 'all', ('warehouses', 'godowncount'): 'all',
         ('purchasing', 'purchaseorder'): {'change', 'view'},
         ('distribution', 'salesorder'): 'view',
     },
@@ -93,7 +97,8 @@ class Command(BaseCommand):
             group, _ = Group.objects.get_or_create(name=role_name)
             query = Q()
             for (app_label, model_name), actions in model_perms.items():
-                actions = ALL_ACTIONS if actions == 'all' else set(actions)
+                # A single action is a string ('view'); set('view') would split it into letters.
+                actions = ALL_ACTIONS if actions == 'all' else ({actions} if isinstance(actions, str) else set(actions))
                 codenames = [f'{a}_{model_name}' for a in actions]
                 query |= Q(content_type__app_label=app_label, content_type__model=model_name, codename__in=codenames)
 

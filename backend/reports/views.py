@@ -390,6 +390,14 @@ class SD20View(APIView):
             }.get(row['entry_type'], 'adjustments')
             moves[row['day']][kind] += row['q']
 
+        # Free / scheme stock from PTC, entered on the godown sheet: its own column, not an adjustment.
+        from warehouses.models import GodownMovement
+        for row in (GodownMovement.objects.filter(date__gte=start, date__lte=end, sku_id__in=sku_ids,
+                                                  kind=GodownMovement.KIND_FREE)
+                    .values('date').annotate(q=Sum('quantity'))):
+            moves[row['date']]['free_stock'] += row['q']
+            moves[row['date']]['adjustments'] -= row['q']
+
         sales = defaultdict(lambda: defaultdict(lambda: D0))   # day -> channel -> M
         if book == 'actual':
             for row in (ActualSale.objects.filter(date__gte=start, date__lte=end, sku_id__in=sku_ids)
@@ -413,14 +421,15 @@ class SD20View(APIView):
                 row[key] = s[ch] if ch else D0
                 total += row[key]
             todate += total
-            row.update({'total_sales': total, 'todate_sales': todate, 'free_stock': D0,
+            row.update({'total_sales': total, 'todate_sales': todate, 'free_stock': m['free_stock'],
                         'adjustments': m['adjustments']})
             if book == 'actual':
                 # Closing straight from the ledger, so it always equals the next day's balance.
-                closing = balance + m['received'] + m['transfers'] + m['sales_ledger'] + m['adjustments']
+                closing = (balance + m['received'] + m['transfers'] + m['sales_ledger'] + m['adjustments']
+                           + m['free_stock'])
                 row['unposted_sales'] = total + m['sales_ledger']   # sale-file rows with no stock movement
             else:
-                closing = balance + m['received'] + m['transfers'] - total + m['adjustments']
+                closing = balance + m['received'] + m['transfers'] - total + m['adjustments'] + m['free_stock']
             row['closing'] = closing
             for key in ('received', 'transfers', 'total_sales', 'free_stock', 'adjustments',
                         *[c[0] for c in SD20_SALE_COLUMNS]):

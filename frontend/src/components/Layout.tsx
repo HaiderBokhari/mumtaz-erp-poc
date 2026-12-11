@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { to: '/settlements', label: 'DR Cash Settlement', icon: '💵' },
   { to: '/dr-payout', label: 'DR Salary & Commission', icon: '🧮' },
   { to: '/sd20', label: 'SD-20 Sales Register', icon: '📒' },
+  { to: '/godown-sheet', label: 'Godown Sheet', icon: '🏭' },
   { to: '/catalog', label: 'Brands & SKUs', icon: '📦' },
   { to: '/warehouses', label: 'Warehouses & Stock', icon: '🏬' },
   { to: '/purchase-orders', label: 'Purchase Orders', icon: '🧾' },

@@ -267,6 +267,23 @@ class UpdateApplier:
                 done.append(f'{sku_name} {qty} M')
         if done:
             StockLevel.rebuild_from_ledger()
+        # Paid for: Dr Inventory (+ any tax on it), Cr Bank / Cash. Posted once per reference.
+        for spec in self.u.get('depot_transfers_in', []):
+            pay = spec.get('payment')
+            if not pay or JournalEntry.objects.filter(reference=f"{spec['reference']}-PAY").exists():
+                continue
+            value, tax = Decimal(str(pay['value'])), Decimal(str(pay.get('tax', 0)))
+            lines = [{'account': ChartOfAccount.INVENTORY, 'debit': value}]
+            if tax:
+                lines.append({'account': ChartOfAccount.ADVANCE_TAX_FBR, 'debit': tax})
+            lines.append({'account': ChartOfAccount.BANK if pay['method'] == 'bank' else ChartOfAccount.CASH,
+                          'credit': value + tax})
+            JournalEntry.create_posted(
+                source=JournalEntry.SOURCE_PURCHASE, date=datetime.date.fromisoformat(pay['date']),
+                reference=f"{spec['reference']}-PAY", created_by=self.owner, lines=lines,
+                narration=f"Paid {spec['from']} for depot transfer {spec['reference']} ({pay['method']})",
+            )
+            done.append(f"paid Rs {value + tax:,.2f}")
         if self.u.get('depot_transfers_in'):
             self.log(f'Depot transfers in: {", ".join(done) or "already recorded"}')
 
