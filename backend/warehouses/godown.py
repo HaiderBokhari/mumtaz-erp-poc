@@ -7,6 +7,7 @@ date, one column per brand / Velo SKU like the sales entry sheet:
     + Free / scheme stock         (entered here)
     + Depot transfer in / - out   (entered here)  +/- other transfers (system)
     - Issued to DRs, + Returned by DRs            (from the sales entry)
+    - Wholesale (mandi device + scattered W/S)    (from the sales entry)
     - Sales entered directly (no issuance)        (from the sales entry)
     - RTFs, - Shop sale                           (from the sales entry, by device)
     - D&D, - Missing stock from CBC, +/- Swap     (entered here)
@@ -88,6 +89,8 @@ def _dr_groups():
             groups[u.id] = 'rtf'
         elif getattr(u.profile, 'sales_channel', '') == 'SHOP':
             groups[u.id] = 'shop'
+        elif getattr(u.profile, 'sales_channel', '') == 'MANDI':
+            groups[u.id] = 'wholesale'
         else:
             groups[u.id] = 'dr'
     return groups
@@ -130,10 +133,15 @@ def day_sheet(day):
     groups = _dr_groups()
     by_group_sales = defaultdict(lambda: defaultdict(lambda: D0))
     channel_sales = defaultdict(lambda: defaultdict(lambda: D0))
+    # Wholesale (team request 11 Dec 2026): the mandi device's sales plus scattered wholesale by DRs,
+    # shown on their own line rather than inside the DR lines.
     for r in (ActualSale.objects.filter(date=day, sku_id__in=list(sku_col))
-              .values('dr_id', 'sku_id', 'channel_type').annotate(q=Sum('quantity_m'))):
+              .values('dr_id', 'sku_id', 'channel_type', 'bucket').annotate(q=Sum('quantity_m'))):
         col = sku_col[r['sku_id']]
-        by_group_sales[groups.get(r['dr_id'], 'dr')][col] += r['q']
+        group = groups.get(r['dr_id'], 'dr')
+        if group == 'dr' and r['bucket'] == 'SCATTERED':
+            group = 'wholesale'
+        by_group_sales[group][col] += r['q']
         channel_sales[r['channel_type'] or 'DD'][col] += r['q']
     for iss in DRIssuance.objects.filter(date=day):
         if groups.get(iss.dr_id, 'dr') != 'dr':
@@ -143,6 +151,7 @@ def day_sheet(day):
     for col in set(by_group_sales['dr']) | set(rows['issued']) | set(rows['returned']):
         rows['direct_sales'][col] = by_group_sales['dr'][col] - (rows['issued'][col] - rows['returned'][col])
     rows['rtf'] = by_group_sales['rtf']
+    rows['wholesale'] = by_group_sales['wholesale']
     rows['shop_sale'] = by_group_sales['shop']
 
     counts = {sku_col[c.sku_id]: c.counted for c in GodownCount.objects.filter(date=day, sku_id__in=list(sku_col))}
@@ -157,7 +166,7 @@ def day_sheet(day):
                           + sum((g(kind) for kind in KIND_EFFECT if kind not in REASON_KINDS), D0))
         cell = {key: str(rows[key][k]) for key in (
             'opening', 'po_received', 'other_transfers', 'other_adjustments', 'issued', 'returned',
-            'direct_sales', 'rtf', 'shop_sale', *KIND_EFFECT)}
+            'direct_sales', 'rtf', 'shop_sale', 'wholesale', *KIND_EFFECT)}
         cell['system_closing'] = str(system_closing)
         cell['closing'] = str(system_closing + reasons)
         if k in counts:

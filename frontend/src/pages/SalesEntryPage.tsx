@@ -100,7 +100,14 @@ export default function SalesEntryPage() {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
+  const [stock, setStock] = useState<Record<string, GodownCell> | null>(null)
+  function loadStock(day: string) {
+    api.get<{ cells: Record<string, GodownCell> }>('godown-sheet/', { params: { date: day } })
+      .then((r) => setStock(r.data.cells)).catch(() => setStock(null))
+  }
+
   function apply(res: DayResponse) {
+    loadStock(res.date)
     setData(res)
     const g = toGrid(res)
     setGrid(g)
@@ -317,12 +324,14 @@ export default function SalesEntryPage() {
         <ClosingDSR date={date} cols={cols} refreshKey={data.date + JSON.stringify(data.values).length} />
       ) : mode === 'ISSUANCE' ? (
         <IssuanceTable
+          stock={stock}
           data={data} cols={cols} iss={iss} original={issOriginal} price={price} onChange={setIssCell}
           dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} colByChannel={colByChannel}
           onDash={(drId, slot, v) => setDash((d) => ({ ...d, [drId]: { ...(d[drId] ?? {}), [slot]: v } }))}
         />
       ) : (
         <BucketTable
+          stock={stock}
           data={data} cols={cols} bucket={mode as Bucket} grid={grid} original={original} price={price}
           colByChannel={colByChannel}
           onChange={(drId, key, value) => setCell(drId, mode as Bucket, key, value)}
@@ -444,7 +453,8 @@ function moveGridFocus(e: KeyboardEvent<HTMLInputElement>, di: number, ci: numbe
   }
 }
 
-function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash }: {
+function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash, stock }: {
+  stock: Record<string, GodownCell> | null
   data: DayResponse
   cols: Column[]
   iss: IssGrid
@@ -502,6 +512,7 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
             <th colSpan={7} />
           </tr>
           <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={7} />
+          <StockOutersRow cols={cols} cells={stock} trail={7} />
         </thead>
         <tbody>
           {data.drs.map((dr, di) => {
@@ -598,7 +609,8 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
   )
 }
 
-function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, onChange }: {
+function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, onChange, stock }: {
+  stock: Record<string, GodownCell> | null
   data: DayResponse
   colByChannel: Record<string, Record<string, number>>
   cols: Column[]
@@ -626,6 +638,7 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
             <th className="text-right">Amount Rs</th>
           </tr>
           <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={2} />
+          <StockOutersRow cols={cols} cells={stock} trail={2} />
         </thead>
         <tbody>
           {data.drs.map((dr, di) => {
@@ -674,6 +687,28 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
 
 type GodownCell = Record<string, string> & { channels?: Record<string, string> }
 
+// PTC cigarettes: 1 outer = 10 packs = 200 sticks, so 1 M (1,000 sticks) = 5 outers.
+const OUTERS_PER_M = 5
+
+/** Godown stock for each cigarette column in outers, under the brand names (Kamran, 11 Dec 2026). */
+function StockOutersRow({ cols, cells, trail }: { cols: Column[]; cells: Record<string, GodownCell> | null; trail: number }) {
+  if (!cells) return null
+  return (
+    <tr className="bg-amber-50 text-xs">
+      <th className="sticky left-0 z-30 bg-amber-50 text-left font-medium text-amber-900">Godown stock (outers)</th>
+      {cols.map((c) => {
+        const m = Number(cells[c.key]?.closing ?? 0)
+        return (
+          <th key={c.key} className="bg-amber-50 text-right font-normal text-amber-900">
+            {c.section === 'FMC' && Math.abs(m) >= 0.0005 ? (m * OUTERS_PER_M).toLocaleString('en-PK', { maximumFractionDigits: 1 }) : ''}
+          </th>
+        )
+      })}
+      {Array.from({ length: trail }).map((_, i) => <th key={i} className="bg-amber-50" />)}
+    </tr>
+  )
+}
+
 /**
  * BIZOM closing DSR for the day (team request 11 Dec 2026), in the rows of the
  * distributor's "Closing DSR" sheet, from saved sales and the godown sheet.
@@ -692,7 +727,9 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
   const ch = (c: string, k: string) => num(cells[c]?.channels?.[k])
   const v = (c: string, k: string) => num(cells[c]?.[k])
   const totalSale = (c: string) => ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP'].reduce((s, k) => s + ch(c, k), 0)
-  const rows: { label: string; get?: (c: string) => number; strong?: boolean; pending?: boolean }[] = [
+  const section = Object.fromEntries(cols.map((c) => [c.key, c.section]))
+  const toOuters = (c: string, m: number) => (section[c] === 'FMC' ? m * OUTERS_PER_M : NaN)
+  const rows: { label: string; get?: (c: string) => number; strong?: boolean; pending?: boolean; outers?: boolean }[] = [
     { label: 'Opening balance', get: (c) => v(c, 'opening'), strong: true },
     { label: 'Received (PTC)', get: (c) => v(c, 'PTC_RECEIVED') + v(c, 'po_received') },
     { label: 'DD sale total', get: (c) => ch(c, 'DD') },
@@ -711,27 +748,34 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
     { label: 'Redemption', pending: true },
     { label: 'Dhaba activity', pending: true },
     { label: 'Closing balance', get: (c) => v(c, 'closing'), strong: true },
+    { label: 'Closing balance in outers', get: (c) => toOuters(c, v(c, 'closing')), strong: true, outers: true },
   ]
-  const fmt = (n: number) => (Math.abs(n) < 0.0005 ? '' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
+  const fmt = (n: number) => (Number.isNaN(n) || Math.abs(n) < 0.0005 ? '' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
+  // Cigarettes and Velo as separate tables (Kamran, 11 Dec 2026).
+  const sections = [
+    { key: 'FMC', title: 'Cigarettes (FMC)', cols: cols.filter((c) => c.section === 'FMC') },
+    { key: 'NC', title: 'Velo (NC)', cols: cols.filter((c) => c.section === 'NC') },
+  ]
   return (
-    <div className="space-y-2">
-      <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
+    <div className="space-y-4">
+      {sections.map((sec) => (
+      <div key={sec.key} className="card overflow-auto max-h-[calc(100vh-14rem)]">
         <table className="data-table text-sm">
           <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
-            <GroupHeader cols={cols} lead={1} trail={1} />
+            <GroupHeader cols={sec.cols} lead={1} trail={1} />
             <tr>
-              <th className="sticky left-0 z-30 bg-white">Closing DSR · {date}</th>
-              {cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
+              <th className="sticky left-0 z-30 bg-white">{sec.title} · {date}</th>
+              {sec.cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
               <th className="text-right">Total</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
-              const total = r.get ? cols.reduce((s, c) => s + r.get!(c.key), 0) : 0
+            {rows.filter((r) => !(r.outers && sec.key === 'NC')).map((r) => {
+              const total = r.get ? sec.cols.reduce((s, c) => s + (r.get!(c.key) || 0), 0) : 0
               return (
                 <tr key={r.label} className={r.strong ? 'bg-slate-50 font-semibold' : r.pending ? 'text-slate-400' : ''}>
                   <td className={`sticky left-0 z-10 whitespace-nowrap ${r.strong ? 'bg-slate-50' : 'bg-white'}`}>{r.label}</td>
-                  {cols.map((c) => <td key={c.key} className="text-right">{r.get ? fmt(r.get(c.key)) : ''}</td>)}
+                  {sec.cols.map((c) => <td key={c.key} className="text-right">{r.get ? fmt(r.get(c.key)) : ''}</td>)}
                   <td className="text-right font-medium">{r.pending ? <span className="text-xs">waiting for details</span> : fmt(total)}</td>
                 </tr>
               )
@@ -739,9 +783,11 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
           </tbody>
         </table>
       </div>
+      ))}
       <p className="text-xs text-slate-500">
         From saved sales and the Godown Sheet for this day (save the sales first). Opening and closing are the physical
-        godown stock. Trade offer, CAP RICH, Redemption and Dhaba activity will be added once we know what goes in them.
+        godown stock. Outers: 1 outer = 200 sticks, so 1 M = 5 outers (cigarettes). Trade offer, CAP RICH, Redemption and
+        Dhaba activity will be added once we know what goes in them.
       </p>
     </div>
   )

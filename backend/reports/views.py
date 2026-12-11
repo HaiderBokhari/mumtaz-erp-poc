@@ -446,3 +446,67 @@ class SD20View(APIView):
             'sale_columns': [{'key': k, 'label': lbl} for k, lbl, _ch in SD20_SALE_COLUMNS],
             'rows': rows, 'totals': totals,
         })
+
+
+class RTMView(APIView):
+    """
+    RTM (Route to Market) compliance, DR-wise and SKU-wise (team request
+    11 Dec 2026; How_PTC_Distributor_Works.docx): an outlet that buys a SKU
+    from a DR once in the period is a Unique Handler of that SKU; one that
+    buys it on four or more separate days is an Active Handler.
+
+    Built from BIZOM invoices (company book), which carry the outlet; a
+    "purchase" is a day with an invoice for that outlet, DR and SKU. Month to
+    date: ?month=YYYY-MM, optionally ?date= to stop at that day.
+    """
+    permission_classes = [IsAuthenticated]
+    ACTIVE_MIN = 4
+
+    def get(self, request):
+        from django.contrib.auth.models import User
+
+        from catalog.models import SKU
+        from distribution.actual_entry import column_for_sku, entry_columns
+
+        start, end, label, months = month_range(request)
+        day = request.query_params.get('date')
+        if day:
+            end = min(end, datetime.date.fromisoformat(day))
+        columns = entry_columns()
+        sku_col = {s.id: column_for_sku(s, columns) for s in SKU.objects.all()}
+
+        visits = defaultdict(set)   # (dr, shop, column) -> purchase days
+        for r in (_company_lines(start, end)
+                  .values_list('sales_order__dr_id', 'sales_order__shop_id', 'sku_id', 'sales_order__order_date')
+                  .distinct()):
+            dr_id, shop_id, sku_id, d = r
+            col = sku_col.get(sku_id)
+            if col and shop_id:
+                visits[(dr_id, shop_id, col)].add(d)
+
+        cells = defaultdict(lambda: defaultdict(lambda: {'unique': 0, 'active': 0}))
+        dr_outlets = defaultdict(set)
+        dr_active_outlets = defaultdict(set)
+        col_tot = defaultdict(lambda: {'unique': 0, 'active': 0})
+        for (dr_id, shop_id, col), days in visits.items():
+            active = len(days) >= self.ACTIVE_MIN
+            cells[dr_id][col]['unique'] += 1
+            col_tot[col]['unique'] += 1
+            dr_outlets[dr_id].add(shop_id)
+            if active:
+                cells[dr_id][col]['active'] += 1
+                col_tot[col]['active'] += 1
+                dr_active_outlets[dr_id].add(shop_id)
+
+        drs = (User.objects.filter(id__in=list(cells)).select_related('profile')
+               .order_by('profile__dr_code'))
+        rows = [{
+            'dr_id': u.id, 'code': u.profile.dr_code, 'name': u.first_name or u.username,
+            'cells': cells[u.id], 'outlets': len(dr_outlets[u.id]), 'active_outlets': len(dr_active_outlets[u.id]),
+        } for u in drs]
+        return Response({
+            'month': label, 'months': months, 'through': end.isoformat(), 'active_min': self.ACTIVE_MIN,
+            'columns': [{k: c[k] for k in ('key', 'label', 'section', 'group')} for c in columns],
+            'rows': rows, 'column_totals': col_tot,
+            'outlets': len(set().union(*dr_outlets.values())) if dr_outlets else 0,
+        })

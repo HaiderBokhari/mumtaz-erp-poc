@@ -23,7 +23,6 @@ type Line =
 
 // Kamran's godown sheet, top to bottom (team requests 3 and 11 Dec 2026).
 const LINES: Line[] = [
-  { type: 'auto', key: 'opening', label: 'Opening (godown)' },
   { type: 'input', kind: 'PTC_RECEIVED', label: 'Received from PTC', sign: '+' },
   { type: 'auto', key: 'po_received', label: 'Received on purchase orders', sign: '+', hideIfZero: true },
   { type: 'input', kind: 'FREE_STOCK', label: 'Free / scheme stock', sign: '+' },
@@ -32,6 +31,7 @@ const LINES: Line[] = [
   { type: 'auto', key: 'other_transfers', label: 'Other transfers', sign: '±', hideIfZero: true },
   { type: 'auto', key: 'issued', label: 'Issued to DRs', sign: '−' },
   { type: 'auto', key: 'returned', label: 'Returned by DRs', sign: '+' },
+  { type: 'auto', key: 'wholesale', label: 'Wholesale (mandi + scattered W/S)', sign: '−' },
   { type: 'auto', key: 'direct_sales', label: 'Sales entered without issuance', sign: '−', hideIfZero: true },
   { type: 'auto', key: 'rtf', label: "RTF's", sign: '−' },
   { type: 'auto', key: 'shop_sale', label: 'Shop sale', sign: '−' },
@@ -75,6 +75,7 @@ export default function GodownSheetPage() {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [section, setSection] = useState<'FMC' | 'NC'>('FMC')
 
   function load(res: SheetResponse) {
     setData(res)
@@ -116,7 +117,8 @@ export default function GodownSheetPage() {
 
   if (!data) return <div className="text-slate-500">{error || 'Loading...'}</div>
 
-  const cols = data.columns
+  // Cigarettes and Velo on separate sheets (Kamran, 11 Dec 2026).
+  const cols = data.columns.filter((c) => c.section === section)
   // Live figures: the saved cell plus what has been typed but not saved yet.
   const kindValue = (col: string, kind: string, sign: string) => {
     const typed = edits[col]?.[kind]
@@ -194,6 +196,15 @@ export default function GodownSheetPage() {
       </div>
       {message && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2">{message}</div>}
       {error && <div className="rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2">{error}</div>}
+
+      <div className="flex gap-1 border-b border-slate-200 no-print">
+        {(['FMC', 'NC'] as const).map((s) => (
+          <button key={s} onClick={() => setSection(s)}
+            className={`px-4 py-2 text-sm -mb-px border-b-2 ${section === s ? 'border-brand-500 text-brand-600 font-medium' : 'border-transparent text-slate-500 hover:text-slate-700'}`}>
+            {s === 'FMC' ? 'Cigarettes (FMC)' : 'Velo (NC)'}
+          </button>
+        ))}
+      </div>
 
       <div className="flex flex-wrap gap-3 text-sm no-print">
         {Object.entries(NOTE_KINDS).map(([kind, ph]) => (
@@ -279,8 +290,9 @@ export default function GodownSheetPage() {
         </table>
       </div>
       <p className="text-xs text-slate-500">
-        Opening is the physical stock in the Sargodha godown, including Madam&rsquo;s stock kept there. RTF&rsquo;s and shop sale
-        are what was entered for the RTF and shop-sale devices in Daily Sales Entry. Received from PTC is booked as payable to
+        The opening stock is on Hamza&rsquo;s Closing DSR; closing here includes it. Wholesale is the mandi device&rsquo;s sales
+        plus scattered wholesale entered by DRs. RTF&rsquo;s and shop sale are what was entered for the RTF and shop-sale devices
+        in Daily Sales Entry. Received from PTC is booked as payable to
         PTC; depot transfers as payable to / receivable from that depot; D&amp;D, missing stock, swap and the reasons as stock
         adjustments, all at cost. Arrow keys move between cells.
       </p>
