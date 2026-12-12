@@ -58,6 +58,10 @@ class SKU(models.Model):
         max_length=150, blank=True, db_index=True,
         help_text='Exact SKU name in BIZOM exports, used to match uploaded sales lines.',
     )
+    bizom_aliases = models.TextField(
+        blank=True,
+        help_text='Other BIZOM SKU names that count as this SKU (e.g. Music Edition packs), one per line.',
+    )
     category = models.CharField(max_length=3, choices=CATEGORY_CHOICES, default=CATEGORY_FMC)
     name = models.CharField(max_length=150)
     brand = models.ForeignKey(Brand, on_delete=models.PROTECT, related_name='skus')

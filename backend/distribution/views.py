@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from accounts.permissions import RolePermission
 from warehouses.models import StockLedgerEntry
 
+from .bizom_upload import import_bizom_file
 from .imports import TEMPLATE_COLUMNS, import_ptc_sales_file
 from .actual_entry import day_grid, save_dashboard, save_day, save_issuance
 from .models import ActualSale, DRSettlement, PaymentReceipt, SalesOrder, SalesReturn, SalesTarget, Shop
@@ -148,6 +149,41 @@ class SalesOrderViewSet(viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=400)
         return Response(result)
+
+    @action(detail=False, methods=['post'], parser_classes=[MultiPartParser])
+    def upload_bizom(self, request):
+        """
+        Upload a BIZOM report exactly as downloaded: Outlet Order By SKU Report (.csv / .zip,
+        invoices) or Customer List Report (.csv, outlets). See distribution/bizom_upload.py.
+        """
+        upload = request.FILES.get('file')
+        if not upload:
+            return Response({'detail': 'No file provided (expected multipart field "file").'}, status=400)
+        try:
+            result = import_bizom_file(upload.file, upload.name, request.user)
+        except (ValueError, UnicodeDecodeError) as exc:
+            return Response({'detail': str(exc)}, status=400)
+        except Exception as exc:  # noqa: BLE001 - zip/csv errors from a wrong file
+            if exc.__class__.__name__ in ('BadZipFile', 'Error'):
+                return Response({'detail': f'Could not read the file: {exc}'}, status=400)
+            raise
+        result['file'] = upload.name
+        return Response(result)
+
+    @action(detail=False, methods=['post'])
+    def map_bizom_sku(self, request):
+        """Count a BIZOM SKU name the upload did not know under an existing SKU (kept as an alias)."""
+        from catalog.models import SKU
+        from .bizom_upload import _norm
+        name = (request.data.get('name') or '').strip()
+        sku = SKU.objects.filter(id=request.data.get('sku')).first()
+        if not name or sku is None:
+            return Response({'detail': 'Give the BIZOM name and the SKU to count it under.'}, status=400)
+        names = [n for n in (sku.bizom_aliases or '').splitlines() if n.strip()]
+        if _norm(name) not in {_norm(n) for n in names}:
+            sku.bizom_aliases = '\n'.join(names + [name])
+            sku.save(update_fields=['bizom_aliases'])
+        return Response({'name': name, 'sku': sku.id, 'sku_name': sku.name})
 
     @action(detail=False, methods=['get'])
     def upload_template(self, request):

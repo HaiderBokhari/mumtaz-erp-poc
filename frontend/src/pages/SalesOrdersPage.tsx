@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
 import api from '../api/client'
+import BizomUpload from '../components/BizomUpload'
 import type { Paginated, SalesOrder, SKU, Shop, Warehouse } from '../types'
 import { formatMoney } from '../utils/format'
 
@@ -30,7 +31,7 @@ export default function SalesOrdersPage() {
   const [lines, setLines] = useState<DraftLine[]>([{ sku: '', quantity: '', unit_price: '' }])
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState<number | null>(null)
-  const [uploadMsg, setUploadMsg] = useState('')
+  const [showUpload, setShowUpload] = useState(true)
   const [shopFilter, setShopFilter] = useState('')
   const [showMovement, setShowMovement] = useState(false)
   const [movement, setMovement] = useState<StockMovementRow[]>([])
@@ -113,40 +114,17 @@ export default function SalesOrdersPage() {
     }
   }
 
-  async function handleUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setUploadMsg('Uploading...')
-    const data = new FormData()
-    data.append('file', file)
-    try {
-      const res = await api.post('sales-orders/upload_ptc_sales/', data, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      })
-      setUploadMsg(`${res.data.orders_created} order(s) created from ${res.data.rows_processed} row(s).${res.data.errors.length ? ` ${res.data.errors.length} error(s).` : ''}`)
-      loadOrders()
-    } catch {
-      setUploadMsg('Upload failed.')
-    } finally {
-      e.target.value = ''
-    }
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-xl font-semibold">Sales Orders</h1>
-          <p className="text-sm text-slate-500">Manual entry, or bulk upload from PTC/BIZOM sales files.</p>
+          <p className="text-sm text-slate-500">The company book: invoices from BIZOM, uploaded from BIZOM&rsquo;s own reports.</p>
         </div>
         <div className="flex items-center gap-2 no-print">
-          <a className="btn-secondary" href={`${api.defaults.baseURL}/sales-orders/upload_template/`} target="_blank" rel="noreferrer">
-            Download upload template
-          </a>
-          <label className="btn-secondary cursor-pointer">
-            Upload PTC sales file
-            <input type="file" accept=".csv,.xlsx" className="hidden" onChange={handleUpload} />
-          </label>
+          <button className="btn-secondary" onClick={() => setShowUpload((s) => !s)}>
+            {showUpload ? 'Hide upload' : 'Upload BIZOM reports'}
+          </button>
           <button className="btn-secondary" onClick={toggleMovement}>
             {showMovement ? 'Hide stock movement' : 'Distribution stock movement'}
           </button>
@@ -155,7 +133,7 @@ export default function SalesOrdersPage() {
           </button>
         </div>
       </div>
-      {uploadMsg && <div className="text-sm text-slate-600 no-print">{uploadMsg}</div>}
+      {showUpload && <BizomUpload skus={skus} onDone={loadOrders} />}
 
       {showMovement && (
         <div className="card overflow-x-auto">

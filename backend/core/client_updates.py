@@ -164,6 +164,7 @@ class UpdateApplier:
         self._inactive()
         self._renames()
         self._new_skus()
+        self._sku_aliases()
         self._depot_transfers()
         self._prices()
         self._channels()
@@ -192,6 +193,28 @@ class UpdateApplier:
             Employee.objects.filter(user=user).update(full_name=name)
             Party.objects.filter(name=old_party).update(name=f'DR {code} - {name}')
             self.log(f'Renamed {code} to {name}')
+
+    def _sku_aliases(self):
+        """
+        BIZOM names counted under another SKU (distributor, 25 Nov 2026: Music Edition and
+        loyalty packs under their permanent variant), so the BIZOM upload matches them.
+        """
+        from catalog.models import SKU
+        from distribution.bizom_upload import _norm
+        added = []
+        by_name = {_norm(s.bizom_name or s.name): s for s in SKU.objects.all()}
+        for alias, target in self.u.get('sku_aliases', {}).items():
+            sku = by_name.get(_norm(target))
+            if sku is None:
+                self.log(f'SKU alias: {target} not found, {alias} left unmatched')
+                continue
+            names = [n for n in (sku.bizom_aliases or '').splitlines() if n.strip()]
+            if _norm(alias) not in {_norm(n) for n in names}:
+                sku.bizom_aliases = '\n'.join(names + [alias])
+                sku.save(update_fields=['bizom_aliases'])
+                added.append(alias)
+        self.log(f'SKU aliases: {len(added)} added')
+        self.result['sku_aliases'] = added
 
     def _new_skus(self):
         """

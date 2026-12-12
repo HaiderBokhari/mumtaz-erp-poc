@@ -28,7 +28,8 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         with open(opts['manual'], encoding='utf-8') as fh:
-            manual = json.load(fh).get('updates', {})
+            full_manual = json.load(fh)
+        manual = full_manual.get('updates', {})
         updates = {
             'kind': 'updates',
             'inactive_drs': manual.get('inactive_drs', []),
@@ -39,6 +40,7 @@ class Command(BaseCommand):
             'expense_labels': manual.get('expense_labels', {}),
             'new_skus': manual.get('new_skus', []),
             'depot_transfers_in': manual.get('depot_transfers_in', []),
+            'sku_aliases': full_manual.get('sku_merge', {}),
         }
         for spec in manual.get('targets', []):
             rows = read_targets(os.path.join(opts['source'], spec['file']))
