@@ -687,20 +687,22 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
 
 type GodownCell = Record<string, string> & { channels?: Record<string, string> }
 
-// PTC cigarettes: 1 outer = 10 packs = 200 sticks, so 1 M (1,000 sticks) = 5 outers.
-const OUTERS_PER_M = 5
+// Outers / blisters per M come from the server (godown sheet cells.packs_per_m): cigarettes 5 outers
+// (10 packs of 20); Velo 10 blisters (5 cans of 20 pouches), Nano 13.33 (5 cans of 15 pouches).
+const packsPerM = (cells: Record<string, GodownCell> | null, col: Column) =>
+  Number(cells?.[col.key]?.packs_per_m || (col.section === 'FMC' ? 5 : 10))
 
-/** Godown stock for each cigarette column in outers, under the brand names (Kamran, 11 Dec 2026). */
+/** Godown stock in outers (cigarettes) and blisters (Velo), under the brand names (Kamran / Hamza, Dec 2026). */
 function StockOutersRow({ cols, cells, trail }: { cols: Column[]; cells: Record<string, GodownCell> | null; trail: number }) {
   if (!cells) return null
   return (
     <tr className="bg-amber-50 text-xs">
-      <th className="sticky left-0 z-30 bg-amber-50 text-left font-medium text-amber-900">Godown stock (outers)</th>
+      <th className="sticky left-0 z-30 bg-amber-50 text-left font-medium text-amber-900">Godown stock (outers / blisters)</th>
       {cols.map((c) => {
         const m = Number(cells[c.key]?.closing ?? 0)
         return (
           <th key={c.key} className="bg-amber-50 text-right font-normal text-amber-900">
-            {c.section === 'FMC' && Math.abs(m) >= 0.0005 ? (m * OUTERS_PER_M).toLocaleString('en-PK', { maximumFractionDigits: 1 }) : ''}
+            {Math.abs(m) >= 0.0005 ? (m * packsPerM(cells, c)).toLocaleString('en-PK', { maximumFractionDigits: 1 }) : ''}
           </th>
         )
       })}
@@ -728,7 +730,7 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
   const v = (c: string, k: string) => num(cells[c]?.[k])
   const totalSale = (c: string) => ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP'].reduce((s, k) => s + ch(c, k), 0)
   const section = Object.fromEntries(cols.map((c) => [c.key, c.section]))
-  const toOuters = (c: string, m: number) => (section[c] === 'FMC' ? m * OUTERS_PER_M : NaN)
+  const toPacks = (c: string, m: number) => m * Number(cells[c]?.packs_per_m || (section[c] === 'FMC' ? 5 : 10))
   const rows: { label: string; get?: (c: string) => number; strong?: boolean; pending?: boolean; outers?: boolean }[] = [
     { label: 'Opening balance', get: (c) => v(c, 'opening'), strong: true },
     { label: 'Received (PTC)', get: (c) => v(c, 'PTC_RECEIVED') + v(c, 'po_received') },
@@ -748,7 +750,7 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
     { label: 'Redemption', pending: true },
     { label: 'Dhaba activity', pending: true },
     { label: 'Closing balance', get: (c) => v(c, 'closing'), strong: true },
-    { label: 'Closing balance in outers', get: (c) => toOuters(c, v(c, 'closing')), strong: true, outers: true },
+    { label: 'Closing balance in outers', get: (c) => toPacks(c, v(c, 'closing')), strong: true, outers: true },
   ]
   const fmt = (n: number) => (Number.isNaN(n) || Math.abs(n) < 0.0005 ? '' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
   // Cigarettes and Velo as separate tables (Kamran, 11 Dec 2026).
@@ -770,7 +772,7 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
             </tr>
           </thead>
           <tbody>
-            {rows.filter((r) => !(r.outers && sec.key === 'NC')).map((r) => {
+            {rows.map((r) => (r.outers && sec.key === 'NC' ? { ...r, label: 'Closing balance in blisters' } : r)).map((r) => {
               const total = r.get ? sec.cols.reduce((s, c) => s + (r.get!(c.key) || 0), 0) : 0
               return (
                 <tr key={r.label} className={r.strong ? 'bg-slate-50 font-semibold' : r.pending ? 'text-slate-400' : ''}>
@@ -786,7 +788,8 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
       ))}
       <p className="text-xs text-slate-500">
         From saved sales and the Godown Sheet for this day (save the sales first). Opening and closing are the physical
-        godown stock. Outers: 1 outer = 200 sticks, so 1 M = 5 outers (cigarettes). Trade offer, CAP RICH, Redemption and
+        godown stock. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
+        (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). Trade offer, CAP RICH, Redemption and
         Dhaba activity will be added once we know what goes in them.
       </p>
     </div>

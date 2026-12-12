@@ -82,6 +82,18 @@ def _columns():
     return columns, sku_col, col_sku
 
 
+def packs_per_m(column, sku):
+    """
+    Outers / blisters per M (Awais and Hamza, 11-12 Dec 2026): a cigarette outer is
+    10 packs of 20 = 200 sticks, so 5 per M; a Velo blister is 5 cans, so 0.1 M at
+    20 pouches a can (10 per M) and 0.075 M for Nano at 15 a can (13.33 per M).
+    """
+    if column.get('section') == 'NC':
+        pouches = (sku.sticks_per_pack if sku else 20) or 20
+        return (Decimal(1000) / (5 * pouches)).quantize(Decimal('0.0001'))
+    return Decimal(5)
+
+
 def _dr_groups():
     """DR users by device type: RTF (company staff on the shop device), shop device, other DRs."""
     groups = {}
@@ -174,6 +186,7 @@ def day_sheet(day):
             diff = counts[k] - system_closing
             cell.update({'count': str(counts[k]), 'difference': str(diff), 'unexplained': str(diff - reasons)})
         cell['channels'] = {ch: str(v[k]) for ch, v in channel_sales.items() if v[k]}
+        cell['packs_per_m'] = str(packs_per_m(c, col_sku.get(k)))
         out[k] = cell
     return {
         'date': day.isoformat(),
