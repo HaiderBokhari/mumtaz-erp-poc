@@ -31,6 +31,7 @@ PTC_NAME = 'Pakistan Tobacco Company (PTC)'
 D0 = Decimal('0')
 REF = 'SAP-'
 OPENING_REF = 'SAP-OPENING'
+TD_REF = 'TD-'
 
 
 def ptc_party():
@@ -54,7 +55,7 @@ def _net(reference, debit, credit):
     Godown Sheet PTC receiving is re-posted as +/- corrections under one reference per day, so it
     is netted (a correction is not a return from PTC). Invoices and incentives stay gross.
     """
-    if (reference or '').startswith('GDN'):
+    if (reference or '').startswith(('GDN', TD_REF)):
         net = credit - debit
         return (-net, D0) if net < 0 else (D0, net)
     return debit, credit
@@ -100,7 +101,13 @@ def month_sheet(year, month):
         'bank': p.bank, 'note': p.note, 'by': (p.created_by.get_full_name() or p.created_by.username) if p.created_by else '',
     } for p in PTCPayment.objects.filter(date__gte=start, date__lte=end).select_related('created_by').order_by('date', 'id')]
 
-    # PTC invoices (and incentives / returns) for the month, one line per document.
+    from .models import PTCTradeDiscount
+    discounts = [{
+        'id': t.id, 'date': t.date.isoformat(), 'invoice_no': t.invoice_no, 'amount': str(t.amount), 'note': t.note,
+        'by': (t.created_by.get_full_name() or t.created_by.username) if t.created_by else '',
+    } for t in PTCTradeDiscount.objects.filter(date__gte=start, date__lte=end).select_related('created_by').order_by('date', 'id')]
+
+    # PTC invoices (and trade discounts) for the month, one line per document.
     docs = defaultdict(lambda: {'credit': D0, 'debit': D0})
     for r in (qs.exclude(entry__source=JournalEntry.SOURCE_VOUCHER)
               .values('entry__date', 'entry__reference', 'entry__source').annotate(d=Sum('debit'), c=Sum('credit'))):
@@ -121,11 +128,16 @@ def month_sheet(year, month):
             kind = 'Opening SAP balance'
         elif ref in po_refs:
             kind = 'PTC invoice'
+        elif (ref or '').startswith(TD_REF):
+            kind = 'Trade discount (claim)'
         elif (ref or '').startswith('GDN'):
             kind = 'PTC receiving (Godown Sheet)'
         else:
             kind = 'Other'
-        invoices.append({'date': d.isoformat(), 'document': ref, 'invoice_no': po_refs.get(ref, ''), 'kind': kind,
+        if kind == 'PTC invoice' and v['debit'] and not v['credit']:
+            kind = 'Trade discount (claim)'
+        invoice_no = po_refs.get(ref) or ((ref or '')[len(TD_REF):] if kind == 'Trade discount (claim)' and ref.startswith(TD_REF) else '')
+        invoices.append({'date': d.isoformat(), 'document': ref, 'invoice_no': invoice_no, 'kind': kind,
                          'invoice': str(v['credit']), 'other': str(v['debit'])})
 
     online_all, other_all, invoice_all = _split(_lines(party))
@@ -134,7 +146,7 @@ def month_sheet(year, month):
     return {
         'month': f'{year:04d}-{month:02d}', 'opening': str(opening), 'rows': rows,
         'totals': {k: str(v) for k, v in totals.items()}, 'closing': str(balance),
-        'payments': payments, 'invoices': invoices,
+        'payments': payments, 'invoices': invoices, 'discounts': discounts,
         'balance_now': str(today_balance), 'opening_set': has_opening,
     }
 
@@ -225,3 +237,55 @@ def set_opening(data, user):
         source=JournalEntry.SOURCE_OPENING_BALANCE, date=day, reference=OPENING_REF, lines=lines,
         narration=f'Opening SAP balance with PTC: {target} ({delta:+})', created_by=user,
     )
+
+
+def _sync_discount(invoice_no, day, user):
+    """Post the invoice's trade discount total = the sum of its records (only the change)."""
+    from .models import PTCTradeDiscount
+    party = ptc_party()
+    ref = f'{TD_REF}{invoice_no}'
+    target = PTCTradeDiscount.objects.filter(invoice_no=invoice_no).aggregate(s=Sum('amount'))['s'] or D0
+    agg = JournalLine.objects.filter(party=party, entry__reference=ref).aggregate(d=Sum('debit'), c=Sum('credit'))
+    delta = target - ((agg['d'] or D0) - (agg['c'] or D0))
+    if not delta:
+        return
+    income, _ = ChartOfAccount.objects.get_or_create(
+        code='4100', defaults={'name': 'Trade incentive from PTC', 'account_type': ChartOfAccount.TYPE_INCOME,
+                               'group': ChartOfAccount.get(ChartOfAccount.SALES_REVENUE).group})
+    amount = abs(delta)
+    ptc = {'account': ChartOfAccount.ACCOUNTS_PAYABLE, 'party': party}
+    lines = ([{**ptc, 'debit': amount}, {'account': income, 'credit': amount}] if delta > 0
+             else [{'account': income, 'debit': amount}, {**ptc, 'credit': amount}])
+    JournalEntry.create_posted(
+        source=JournalEntry.SOURCE_PURCHASE, date=day, reference=ref, lines=lines,
+        narration=f'Trade discount (claim) on PTC invoice {invoice_no}: now {target} ({delta:+})', created_by=user,
+    )
+
+
+@transaction.atomic
+def add_discount(data, user):
+    from .models import PTCTradeDiscount
+    try:
+        day = datetime.date.fromisoformat(str(data.get('date')))
+        amount = Decimal(str(data.get('amount') or '0').replace(',', '')).quantize(Decimal('0.01'))
+    except (ValueError, ArithmeticError):
+        raise ValueError('Give a valid date and amount.')
+    invoice_no = str(data.get('invoice_no') or '').strip()[:40]
+    if not invoice_no:
+        raise ValueError('Give the PTC invoice number.')
+    if amount <= 0:
+        raise ValueError('The amount must be more than zero.')
+    PTCTradeDiscount.objects.create(date=day, invoice_no=invoice_no, amount=amount,
+                                    note=(data.get('note') or '')[:200], created_by=user)
+    _sync_discount(invoice_no, day, user)
+
+
+@transaction.atomic
+def delete_discount(discount_id, user):
+    from .models import PTCTradeDiscount
+    t = PTCTradeDiscount.objects.filter(id=discount_id).first()
+    if t is None:
+        raise ValueError('Trade discount not found.')
+    invoice_no, day = t.invoice_no, t.date
+    t.delete()
+    _sync_discount(invoice_no, day, user)

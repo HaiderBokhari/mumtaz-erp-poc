@@ -129,7 +129,7 @@ class SapBalanceView(APIView):
 
     def post(self, request):
         """{action: add_payment | delete_payment | set_opening, ...}; returns the month sheet."""
-        from .sap import add_payment, delete_payment, month_sheet, set_opening
+        from .sap import add_discount, add_payment, delete_discount, delete_payment, month_sheet, set_opening
         if not self._allowed(request, 'add'):
             return Response({'detail': 'Only the owner or distribution manager can enter SAP payments.'}, status=403)
         act = request.data.get('action')
@@ -138,6 +138,10 @@ class SapBalanceView(APIView):
                 add_payment(request.data, request.user)
             elif act == 'delete_payment':
                 delete_payment(request.data.get('id'), request.user)
+            elif act == 'add_discount':
+                add_discount(request.data, request.user)
+            elif act == 'delete_discount':
+                delete_discount(request.data.get('id'), request.user)
             elif act == 'set_opening':
                 set_opening(request.data, request.user)
             else:

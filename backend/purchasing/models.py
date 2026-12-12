@@ -223,3 +223,25 @@ class PTCPayment(models.Model):
 
     def __str__(self):
         return f'SAP payment {self.date} Rs {self.amount} {self.reference}'
+
+
+class PTCTradeDiscount(models.Model):
+    """
+    Trade discount on a PTC invoice (Kamran, 13 Dec 2026): Mumtaz & Co's claim amount, added to the
+    SAP balance. Posted Dr PTC / Cr Trade incentive from PTC (4100) under reference TD-<invoice no>;
+    the invoice's total is re-synced on every add / remove (only the change is posted).
+    """
+
+    date = models.DateField(db_index=True)
+    invoice_no = models.CharField(max_length=40, help_text='PTC invoice number the discount is on.')
+    amount = models.DecimalField(max_digits=16, decimal_places=2)
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return f'Trade discount {self.invoice_no} Rs {self.amount}'

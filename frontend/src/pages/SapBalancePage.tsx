@@ -4,10 +4,11 @@ import api from '../api/client'
 interface Row { date: string; online: string; other: string; invoice: string; balance: string; seeded: boolean }
 interface Payment { id: number; date: string; amount: string; reference: string; bank: string; note: string; by: string }
 interface Invoice { date: string; document: string; invoice_no: string; kind: string; invoice: string; other: string }
+interface Discount { id: number; date: string; invoice_no: string; amount: string; note: string; by: string }
 interface Sheet {
   month: string; opening: string; rows: Row[]
   totals: { online: string; other: string; invoice: string }; closing: string
-  payments: Payment[]; invoices: Invoice[]; balance_now: string; opening_set: boolean
+  payments: Payment[]; invoices: Invoice[]; discounts: Discount[]; balance_now: string; opening_set: boolean
 }
 
 const n = (v: string | number | undefined) => Number(v || 0)
@@ -43,6 +44,8 @@ export default function SapBalancePage() {
   const [tab, setTab] = useState<'daily' | 'payments' | 'invoices'>('daily')
   const [pay, setPay] = useState({ date: today(), amount: '', reference: '', bank: '', note: '' })
   const [opening, setOpening] = useState({ date: '', amount: '' })
+  const [disc, setDisc] = useState({ date: today(), invoice_no: '', amount: '', note: '' })
+  const [showDisc, setShowDisc] = useState(false)
   const [showOpening, setShowOpening] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -82,6 +85,18 @@ export default function SapBalancePage() {
   async function removePayment(p: Payment) {
     if (!window.confirm(`Remove the payment of Rs ${money(n(p.amount))} on ${p.date}${p.reference ? ` (${p.reference})` : ''}?`)) return
     await post({ action: 'delete_payment', id: p.id }, 'Payment removed.')
+  }
+
+  async function addDiscount(e: FormEvent) {
+    e.preventDefault()
+    const ok = await post({ action: 'add_discount', ...disc },
+      `Trade discount of Rs ${money(n(disc.amount))} on invoice ${disc.invoice_no} saved.`, disc.date.slice(0, 7))
+    if (ok) setDisc((d) => ({ ...d, invoice_no: '', amount: '', note: '' }))
+  }
+
+  async function removeDiscount(t: Discount) {
+    if (!window.confirm(`Remove the trade discount of Rs ${money(n(t.amount))} on invoice ${t.invoice_no}?`)) return
+    await post({ action: 'delete_discount', id: t.id }, 'Trade discount removed.')
   }
 
   async function saveOpening(e: FormEvent) {
@@ -165,10 +180,38 @@ export default function SapBalancePage() {
             {label}
           </button>
         ))}
-        <button className="ml-auto text-xs text-brand-700 underline" onClick={() => setShowOpening((s) => !s)}>
+        <button className="ml-auto text-xs text-brand-700 underline" onClick={() => setShowDisc((s) => !s)}>
+          Add trade discount (claim)
+        </button>
+        <button className="ml-3 text-xs text-brand-700 underline" onClick={() => setShowOpening((s) => !s)}>
           {sheet.opening_set ? 'Change opening SAP balance' : 'Set opening SAP balance'}
         </button>
       </div>
+
+      {showDisc && (
+        <form onSubmit={addDiscount} className="card p-4 flex flex-wrap items-end gap-2">
+          <div className="text-sm text-slate-600 w-full">
+            Trade discount on a PTC invoice: Mumtaz &amp; Co&rsquo;s claim amount. It is added to the SAP balance.
+          </div>
+          <label className="text-xs text-slate-500">Date
+            <input type="date" className="input mt-1" required value={disc.date} max={today()}
+              onChange={(e) => setDisc({ ...disc, date: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500">PTC invoice no.
+            <input className="input mt-1 w-40" required value={disc.invoice_no} maxLength={40}
+              onChange={(e) => setDisc({ ...disc, invoice_no: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500">Trade discount (Rs)
+            <input type="number" step="0.01" min="0.01" className="input mt-1 w-44 text-right" required value={disc.amount}
+              onChange={(e) => setDisc({ ...disc, amount: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500 flex-1 min-w-[10rem]">Note
+            <input className="input mt-1 w-full" value={disc.note} maxLength={200}
+              onChange={(e) => setDisc({ ...disc, note: e.target.value })} />
+          </label>
+          <button className="btn-primary" disabled={busy}>Save trade discount</button>
+        </form>
+      )}
 
       {showOpening && (
         <form onSubmit={saveOpening} className="card p-4 flex flex-wrap items-end gap-2">
@@ -196,7 +239,7 @@ export default function SapBalancePage() {
                 <th>Date</th>
                 <th className="text-right">SAP online</th>
                 <th className="text-right">Invoice amount</th>
-                {showOther && <th className="text-right">Incentive / returns</th>}
+                {showOther && <th className="text-right">Trade discount (claim)</th>}
                 <th className="text-right">Remaining SAP balance</th>
               </tr>
             </thead>
@@ -262,7 +305,7 @@ export default function SapBalancePage() {
           <table className="data-table text-sm">
             <thead>
               <tr><th>Date</th><th>PTC invoice no.</th><th>Document</th><th>Type</th><th className="text-right">Invoice amount</th>
-                {showOther && <th className="text-right">Incentive / returns</th>}</tr>
+                {showOther && <th className="text-right">Trade discount (claim)</th>}</tr>
             </thead>
             <tbody>
               {sheet.invoices.map((i, k) => (
@@ -278,11 +321,29 @@ export default function SapBalancePage() {
               )}
             </tbody>
           </table>
+          {sheet.discounts.length > 0 && (
+            <table className="data-table text-sm mt-4">
+              <thead>
+                <tr><th>Date</th><th>Trade discount entered on invoice</th><th className="text-right">Amount</th><th>Note</th><th>Entered by</th><th className="no-print" /></tr>
+              </thead>
+              <tbody>
+                {sheet.discounts.map((t) => (
+                  <tr key={t.id}>
+                    <td className="whitespace-nowrap">{t.date}</td><td>{t.invoice_no}</td>
+                    <td className="text-right">{money(n(t.amount))}</td><td>{t.note}</td><td className="text-slate-500">{t.by}</td>
+                    <td className="no-print text-right">
+                      <button className="text-xs text-red-600 underline" disabled={busy} onClick={() => removeDiscount(t)}>Remove</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
 
       <p className="text-xs text-slate-500">
-        Remaining = yesterday&rsquo;s balance + SAP online − invoice amount (+ any trade incentive or return from PTC),
+        Remaining = yesterday&rsquo;s balance + SAP online − invoice amount + trade discount (claim),
         carried from month to month. &ldquo;Assumed&rdquo; days (September load) had no payment data, so the payment was
         taken as equal to the invoice; entering the real payment for that day replaces it. Each payment is posted to the
         accounts as a bank payment to PTC.
