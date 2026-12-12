@@ -1,151 +1,291 @@
-import { KeyboardEvent, useEffect, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import api from '../api/client'
 
 interface Row { date: string; online: string; other: string; invoice: string; balance: string; seeded: boolean }
+interface Payment { id: number; date: string; amount: string; reference: string; bank: string; note: string; by: string }
+interface Invoice { date: string; document: string; invoice_no: string; kind: string; invoice: string; other: string }
 interface Sheet {
   month: string; opening: string; rows: Row[]
   totals: { online: string; other: string; invoice: string }; closing: string
-  saved?: { days_changed: number }
+  payments: Payment[]; invoices: Invoice[]; balance_now: string; opening_set: boolean
 }
 
 const n = (v: string | number | undefined) => Number(v || 0)
-const money = (v: number) => (Math.abs(v) < 0.005 ? '' : v.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
-const thisMonth = () => new Date().toISOString().slice(0, 7)
+const money = (v: number) => v.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const cell = (v: number) => (Math.abs(v) < 0.005 ? '' : money(v))
+const today = () => new Date().toISOString().slice(0, 10)
+const thisMonth = () => today().slice(0, 7)
 
-/** SAP balance with PTC, in Kamran's "SAP BALANCE SARGODHA" format (12 Dec 2026). */
+function Position({ label, value, sub }: { label: string; value: number; sub?: string }) {
+  const advance = value > 0.005
+  const owed = value < -0.005
+  return (
+    <div className="card p-4">
+      <div className="text-xs uppercase tracking-wide text-slate-500">{label}</div>
+      <div className={`text-xl font-semibold mt-1 tabular-nums break-all ${owed ? 'text-red-600' : advance ? 'text-emerald-700' : ''}`}>
+        Rs {money(Math.abs(value))}
+      </div>
+      <div className="text-xs text-slate-500 mt-1">
+        {owed ? 'Outstanding: payable to PTC' : advance ? 'Advance lying with PTC' : 'Nothing outstanding'}
+        {sub ? ` · ${sub}` : ''}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * SAP account with PTC (client, 12 Dec 2026): every payment into SAP, every PTC invoice,
+ * the daily sheet in Kamran's "SAP BALANCE SARGODHA" format, and the outstanding position.
+ */
 export default function SapBalancePage() {
   const [month, setMonth] = useState(thisMonth())
   const [sheet, setSheet] = useState<Sheet | null>(null)
-  const [edits, setEdits] = useState<Record<string, string>>({})
-  const [saving, setSaving] = useState(false)
+  const [tab, setTab] = useState<'daily' | 'payments' | 'invoices'>('daily')
+  const [pay, setPay] = useState({ date: today(), amount: '', reference: '', bank: '', note: '' })
+  const [opening, setOpening] = useState({ date: '', amount: '' })
+  const [showOpening, setShowOpening] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
-    setMessage('')
     setError('')
-    setEdits({})
     api.get<Sheet>('sap-balance/', { params: { month } }).then((r) => setSheet(r.data))
-      .catch((e) => setError(e?.response?.data?.detail ?? 'Could not load the SAP balance.'))
+      .catch((e) => setError(e?.response?.data?.detail ?? 'Could not load the SAP account.'))
   }, [month])
+
+  async function post(body: Record<string, unknown>, done: string, viewMonth = month) {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const r = await api.post<Sheet>('sap-balance/', { month: viewMonth, ...body })
+      setSheet(r.data)
+      setMonth(viewMonth)
+      setMessage(done)
+      return true
+    } catch (e: any) {
+      setError(e?.response?.data?.detail ?? 'Could not save.')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addPayment(e: FormEvent) {
+    e.preventDefault()
+    const ok = await post({ action: 'add_payment', ...pay },
+      `Payment of Rs ${money(n(pay.amount))} on ${pay.date} saved.`, pay.date.slice(0, 7))
+    if (ok) setPay((p) => ({ ...p, amount: '', reference: '', note: '' }))
+  }
+
+  async function removePayment(p: Payment) {
+    if (!window.confirm(`Remove the payment of Rs ${money(n(p.amount))} on ${p.date}${p.reference ? ` (${p.reference})` : ''}?`)) return
+    await post({ action: 'delete_payment', id: p.id }, 'Payment removed.')
+  }
+
+  async function saveOpening(e: FormEvent) {
+    e.preventDefault()
+    if (await post({ action: 'set_opening', ...opening }, 'Opening SAP balance saved.')) setShowOpening(false)
+  }
 
   if (error && !sheet) return <div className="text-red-600 text-sm">{error}</div>
   if (!sheet) return <div className="text-slate-500 text-sm">Loading...</div>
 
-  const stored = (r: Row) => (n(r.online) ? String(n(r.online)) : '')
-  const changed = Object.entries(edits).filter(([d, v]) => n(v) !== n(sheet.rows.find((r) => r.date === d)?.online))
   const showOther = n(sheet.totals.other) !== 0
-
-  // Live running balance including unsaved entries, like the Excel formula.
-  let running = n(sheet.opening)
-  const live = sheet.rows.map((r) => {
-    const online = edits[r.date] !== undefined ? n(edits[r.date]) : n(r.online)
-    running += online + n(r.other) - n(r.invoice)
-    return { ...r, onlineNow: online, balanceNow: running }
-  })
-  const totalOnline = live.reduce((s, r) => s + r.onlineNow, 0)
-
-  async function save() {
-    setSaving(true)
-    setError('')
-    try {
-      const values = Object.fromEntries(changed)
-      const r = await api.post<Sheet>('sap-balance/', { month, values })
-      setSheet(r.data)
-      setEdits({})
-      setMessage(`Saved ${r.data.saved?.days_changed ?? 0} day(s). Each change is posted as a bank payment to PTC.`)
-    } catch (e: any) {
-      setError(e?.response?.data?.detail ?? 'Could not save.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  function move(e: KeyboardEvent<HTMLInputElement>, i: number) {
-    const next = e.key === 'ArrowDown' || e.key === 'Enter' ? i + 1 : e.key === 'ArrowUp' ? i - 1 : null
-    if (next === null) return
-    e.preventDefault()
-    document.querySelector<HTMLInputElement>(`input[data-sap="${next}"]`)?.focus()
-  }
+  const monthName = new Date(`${sheet.month}-01T00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">SAP Balance Sargodha</h1>
+          <h1 className="text-xl font-semibold">SAP Account with PTC</h1>
           <p className="text-sm text-slate-500 max-w-3xl">
-            What was paid online to PTC (SAP online), less that day&rsquo;s PTC invoice amount, and the remaining SAP
-            balance. Type the day&rsquo;s online payment; the invoice amount comes from the PTC invoices / PTC receiving.
-            Positive balance = money with PTC; negative = owed to PTC.
+            Every online payment into SAP, every PTC invoice against it, and what is outstanding. Enter each payment
+            with its SAP / bank reference; invoices come in automatically from the PTC purchase orders and the PTC
+            receiving on the Godown Sheet.
           </p>
         </div>
         <div className="flex items-center gap-2 no-print">
-          <input type="month" className="input w-auto" value={month} max={thisMonth()} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+          <input type="month" className="input w-auto" value={month} max={thisMonth()}
+            onChange={(e) => e.target.value && setMonth(e.target.value)} />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
-          <button className="btn-primary" disabled={!changed.length || saving} onClick={save}>
-            {saving ? 'Saving...' : changed.length ? `Save ${changed.length} change${changed.length > 1 ? 's' : ''}` : 'Saved'}
-          </button>
         </div>
       </div>
+
       {message && <div className="rounded-lg bg-emerald-50 text-emerald-800 text-sm px-3 py-2">{message}</div>}
       {error && <div className="rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2">{error}</div>}
 
-      <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
-        <table className="data-table text-sm">
-          <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
-            <tr>
-              <th>Date</th>
-              <th className="text-right">SAP online</th>
-              <th className="text-right">Invoice amount</th>
-              {showOther && <th className="text-right">Incentive / returns</th>}
-              <th className="text-right">Remaining SAP balance</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr className="bg-slate-50 text-slate-600">
-              <td colSpan={showOther ? 4 : 3}>Balance brought forward</td>
-              <td className="text-right font-medium">{money(n(sheet.opening)) || '0.00'}</td>
-            </tr>
-            {live.map((r, i) => {
-              const value = edits[r.date] ?? stored(r)
-              const dirty = edits[r.date] !== undefined && n(edits[r.date]) !== n(r.online)
-              return (
+      <div className="grid gap-3 md:grid-cols-4">
+        <Position label="SAP balance today" value={n(sheet.balance_now)} />
+        <div className="card p-4">
+          <div className="text-xs uppercase tracking-wide text-slate-500">Paid in {monthName}</div>
+          <div className="text-xl font-semibold mt-1 tabular-nums break-all">Rs {money(n(sheet.totals.online))}</div>
+          <div className="text-xs text-slate-500 mt-1">{sheet.payments.length} payment(s) entered</div>
+        </div>
+        <div className="card p-4">
+          <div className="text-xs uppercase tracking-wide text-slate-500">Invoiced in {monthName}</div>
+          <div className="text-xl font-semibold mt-1 tabular-nums break-all">Rs {money(n(sheet.totals.invoice))}</div>
+          <div className="text-xs text-slate-500 mt-1">{sheet.invoices.filter((i) => n(i.invoice)).length} invoice(s)</div>
+        </div>
+        <Position label={`Balance end of ${monthName}`} value={n(sheet.closing)} sub={`brought forward Rs ${money(n(sheet.opening))}`} />
+      </div>
+
+      <form onSubmit={addPayment} className="card p-4 no-print">
+        <div className="text-sm font-medium mb-2">Add a payment to PTC (SAP online)</div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="text-xs text-slate-500">Date
+            <input type="date" className="input mt-1" required value={pay.date} max={today()}
+              onChange={(e) => setPay({ ...pay, date: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500">Amount (Rs)
+            <input type="number" step="0.01" min="0.01" className="input mt-1 w-44 text-right" required value={pay.amount}
+              onChange={(e) => setPay({ ...pay, amount: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500">SAP / bank reference
+            <input className="input mt-1 w-44" value={pay.reference} maxLength={60}
+              onChange={(e) => setPay({ ...pay, reference: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500">Paid from (bank)
+            <input className="input mt-1 w-40" value={pay.bank} maxLength={60}
+              onChange={(e) => setPay({ ...pay, bank: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500 flex-1 min-w-[10rem]">Note
+            <input className="input mt-1 w-full" value={pay.note} maxLength={200}
+              onChange={(e) => setPay({ ...pay, note: e.target.value })} />
+          </label>
+          <button className="btn-primary" disabled={busy}>{busy ? 'Saving...' : 'Save payment'}</button>
+        </div>
+      </form>
+
+      <div className="flex items-center gap-1 no-print">
+        {([['daily', 'Daily SAP balance'], ['payments', `Payments (${sheet.payments.length})`], ['invoices', `PTC invoices (${sheet.invoices.length})`]] as const).map(([k, label]) => (
+          <button key={k} onClick={() => setTab(k)}
+            className={`px-3 py-1.5 rounded-lg text-sm ${tab === k ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>
+            {label}
+          </button>
+        ))}
+        <button className="ml-auto text-xs text-brand-700 underline" onClick={() => setShowOpening((s) => !s)}>
+          {sheet.opening_set ? 'Change opening SAP balance' : 'Set opening SAP balance'}
+        </button>
+      </div>
+
+      {showOpening && (
+        <form onSubmit={saveOpening} className="card p-4 flex flex-wrap items-end gap-2">
+          <div className="text-sm text-slate-600 w-full">
+            The SAP balance with PTC before the first day in the system. Positive = advance with PTC, negative (put a
+            minus) = owed to PTC. Saving again replaces it.
+          </div>
+          <label className="text-xs text-slate-500">As of (day before start)
+            <input type="date" className="input mt-1" required value={opening.date}
+              onChange={(e) => setOpening({ ...opening, date: e.target.value })} />
+          </label>
+          <label className="text-xs text-slate-500">Balance (Rs)
+            <input type="number" step="0.01" className="input mt-1 w-44 text-right" required value={opening.amount}
+              onChange={(e) => setOpening({ ...opening, amount: e.target.value })} />
+          </label>
+          <button className="btn-primary" disabled={busy}>Save opening</button>
+        </form>
+      )}
+
+      {tab === 'daily' && (
+        <div className="card overflow-auto max-h-[calc(100vh-16rem)]">
+          <table className="data-table text-sm">
+            <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
+              <tr>
+                <th>Date</th>
+                <th className="text-right">SAP online</th>
+                <th className="text-right">Invoice amount</th>
+                {showOther && <th className="text-right">Incentive / returns</th>}
+                <th className="text-right">Remaining SAP balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="bg-slate-50 text-slate-600">
+                <td colSpan={showOther ? 4 : 3}>Balance brought forward</td>
+                <td className="text-right font-medium">{money(n(sheet.opening))}</td>
+              </tr>
+              {sheet.rows.map((r) => (
                 <tr key={r.date}>
                   <td className="whitespace-nowrap">{Number(r.date.slice(8))}</td>
-                  <td className="text-right py-0.5">
-                    <div className="flex items-center justify-end gap-2">
-                      {r.seeded && !dirty && <span className="text-[10px] text-amber-700" title="No payment data for this day: the payment was assumed equal to the invoice. Type the real amount.">assumed</span>}
-                      <input type="number" step="0.01" inputMode="decimal" data-sap={i} value={value}
-                        onFocus={(e) => e.currentTarget.select()} onKeyDown={(e) => move(e, i)}
-                        onChange={(e) => setEdits((x) => ({ ...x, [r.date]: e.target.value }))}
-                        className={`w-40 rounded border px-2 py-1 text-right text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 ${dirty ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`} />
-                    </div>
+                  <td className="text-right">
+                    {r.seeded && <span className="mr-2 text-[10px] text-amber-700"
+                      title="No payment data for this day: assumed equal to the invoice. Enter the real payment to correct it.">assumed</span>}
+                    {cell(n(r.online))}
                   </td>
-                  <td className="text-right">{money(n(r.invoice))}</td>
-                  {showOther && <td className="text-right text-slate-500">{money(n(r.other))}</td>}
-                  <td className={`text-right font-medium ${r.balanceNow < -0.005 ? 'text-red-600' : ''}`}>{money(r.balanceNow) || '0.00'}</td>
+                  <td className="text-right">{cell(n(r.invoice))}</td>
+                  {showOther && <td className="text-right text-slate-500">{cell(n(r.other))}</td>}
+                  <td className={`text-right font-medium ${n(r.balance) < -0.005 ? 'text-red-600' : ''}`}>{money(n(r.balance))}</td>
                 </tr>
-              )
-            })}
-          </tbody>
-          <tfoot>
-            <tr className="bg-slate-50 font-semibold">
-              <td className="py-2 px-3">Total</td>
-              <td className="text-right px-3">{money(totalOnline)}</td>
-              <td className="text-right px-3">{money(n(sheet.totals.invoice))}</td>
-              {showOther && <td className="text-right px-3">{money(n(sheet.totals.other))}</td>}
-              <td className={`text-right px-3 ${live.length && live[live.length - 1].balanceNow < -0.005 ? 'text-red-600' : ''}`}>
-                {money(live.length ? live[live.length - 1].balanceNow : n(sheet.opening)) || '0.00'}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr className="bg-slate-50 font-semibold">
+                <td className="py-2 px-3">Total</td>
+                <td className="text-right px-3">{money(n(sheet.totals.online))}</td>
+                <td className="text-right px-3">{money(n(sheet.totals.invoice))}</td>
+                {showOther && <td className="text-right px-3">{money(n(sheet.totals.other))}</td>}
+                <td className={`text-right px-3 ${n(sheet.closing) < -0.005 ? 'text-red-600' : ''}`}>{money(n(sheet.closing))}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+
+      {tab === 'payments' && (
+        <div className="card overflow-auto">
+          <table className="data-table text-sm">
+            <thead>
+              <tr><th>Date</th><th className="text-right">Amount</th><th>SAP / bank ref</th><th>Paid from</th><th>Note</th><th>Entered by</th><th className="no-print" /></tr>
+            </thead>
+            <tbody>
+              {sheet.payments.map((p) => (
+                <tr key={p.id}>
+                  <td className="whitespace-nowrap">{p.date}</td>
+                  <td className="text-right">{money(n(p.amount))}</td>
+                  <td>{p.reference}</td><td>{p.bank}</td><td>{p.note}</td><td className="text-slate-500">{p.by}</td>
+                  <td className="no-print text-right">
+                    <button className="text-xs text-red-600 underline" disabled={busy} onClick={() => removePayment(p)}>Remove</button>
+                  </td>
+                </tr>
+              ))}
+              {!sheet.payments.length && (
+                <tr><td colSpan={7} className="text-slate-500">No payments entered for {monthName}.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'invoices' && (
+        <div className="card overflow-auto">
+          <table className="data-table text-sm">
+            <thead>
+              <tr><th>Date</th><th>PTC invoice no.</th><th>Document</th><th>Type</th><th className="text-right">Invoice amount</th>
+                {showOther && <th className="text-right">Incentive / returns</th>}</tr>
+            </thead>
+            <tbody>
+              {sheet.invoices.map((i, k) => (
+                <tr key={k}>
+                  <td className="whitespace-nowrap">{i.date}</td>
+                  <td>{i.invoice_no}</td><td className="text-slate-500">{i.document}</td><td>{i.kind}</td>
+                  <td className="text-right">{cell(n(i.invoice))}</td>
+                  {showOther && <td className="text-right text-slate-500">{cell(n(i.other))}</td>}
+                </tr>
+              ))}
+              {!sheet.invoices.length && (
+                <tr><td colSpan={6} className="text-slate-500">No PTC invoices in {monthName}.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       <p className="text-xs text-slate-500">
-        Remaining = yesterday&rsquo;s balance + SAP online − invoice amount (+ any trade incentive or return from PTC). The
-        balance carries into the next month. Days marked &ldquo;assumed&rdquo; had no payment data (September load), so the
-        payment was taken as equal to the invoice; typing the real amount corrects it. Saving posts the change as a bank
-        payment to PTC in the accounts.
+        Remaining = yesterday&rsquo;s balance + SAP online − invoice amount (+ any trade incentive or return from PTC),
+        carried from month to month. &ldquo;Assumed&rdquo; days (September load) had no payment data, so the payment was
+        taken as equal to the invoice; entering the real payment for that day replaces it. Each payment is posted to the
+        accounts as a bank payment to PTC.
       </p>
     </div>
   )

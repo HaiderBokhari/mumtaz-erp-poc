@@ -128,11 +128,21 @@ class SapBalanceView(APIView):
         return Response(month_sheet(year, month))
 
     def post(self, request):
-        from .sap import month_sheet, save_online
+        """{action: add_payment | delete_payment | set_opening, ...}; returns the month sheet."""
+        from .sap import add_payment, delete_payment, month_sheet, set_opening
         if not self._allowed(request, 'add'):
             return Response({'detail': 'Only the owner or distribution manager can enter SAP payments.'}, status=403)
+        act = request.data.get('action')
         try:
-            result = save_online(request.data.get('values') or {}, request.user)
+            if act == 'add_payment':
+                add_payment(request.data, request.user)
+            elif act == 'delete_payment':
+                delete_payment(request.data.get('id'), request.user)
+            elif act == 'set_opening':
+                set_opening(request.data, request.user)
+            else:
+                return Response({'detail': 'Unknown action.'}, status=400)
+            result = {'action': act}
         except (ValueError, ArithmeticError) as exc:
             return Response({'detail': str(exc)}, status=400)
         label = request.data.get('month') or timezone.localdate().strftime('%Y-%m')

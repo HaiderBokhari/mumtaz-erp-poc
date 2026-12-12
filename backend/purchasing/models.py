@@ -199,3 +199,27 @@ class PurchaseReturn(models.Model):
                 ],
                 narration=f'Purchase return to {supplier.name}', reference=self.return_number, created_by=user,
             )
+
+
+class PTCPayment(models.Model):
+    """
+    A payment into the SAP account with PTC (client, 12 Dec 2026: "when we order stock from PTC we pay
+    through the SAP account - we want a complete track, and whether any balance is outstanding with PTC").
+    Each payment is kept with its reference; the day's total is posted to the PTC party ledger as a bank
+    payment by purchasing/sap.py (only the change is posted, the ledger stays append-only).
+    """
+
+    date = models.DateField(db_index=True)
+    amount = models.DecimalField(max_digits=16, decimal_places=2)
+    reference = models.CharField(max_length=60, blank=True, help_text='SAP / bank transaction number.')
+    bank = models.CharField(max_length=60, blank=True, help_text='Paid from (bank account), if useful.')
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-id']
+
+    def __str__(self):
+        return f'SAP payment {self.date} Rs {self.amount} {self.reference}'

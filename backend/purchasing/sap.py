@@ -11,6 +11,11 @@ No separate table: the PTC party ledger already holds both sides.
   SAP-<date>), so it also corrects September's seeded same-day payments.
 - Other = trade incentives / returns / reversals from PTC (other debits).
 Remaining = carried balance + online + other - invoice (positive = advance with PTC).
+
+Complete track (client, 12 Dec 2026): each payment is a PTCPayment row (date, amount,
+SAP / bank reference); the day's online total is the sum of its payments and is
+posted as above. Each PTC invoice is listed from the ledger with its invoice number.
+A one-time opening SAP balance is posted against owner's equity (reference SAP-OPENING).
 """
 import calendar
 import datetime
@@ -25,6 +30,7 @@ from accounting.models import ChartOfAccount, JournalEntry, JournalLine, Party
 PTC_NAME = 'Pakistan Tobacco Company (PTC)'
 D0 = Decimal('0')
 REF = 'SAP-'
+OPENING_REF = 'SAP-OPENING'
 
 
 def ptc_party():
@@ -37,7 +43,7 @@ def _lines(party):
 
 
 def _split(qs):
-    """(online, other, invoice) sums for a JournalLine queryset."""
+    """(online, other, invoice) sums for a JournalLine queryset (the opening balance counts as other)."""
     pay = qs.filter(entry__source=JournalEntry.SOURCE_VOUCHER).aggregate(d=Sum('debit'), c=Sum('credit'))
     rest = qs.exclude(entry__source=JournalEntry.SOURCE_VOUCHER).aggregate(d=Sum('debit'), c=Sum('credit'))
     return ((pay['d'] or D0) - (pay['c'] or D0), rest['d'] or D0, rest['c'] or D0)
@@ -75,9 +81,43 @@ def month_sheet(year, month):
             totals[k] += v[k]
         rows.append({'date': day.isoformat(), 'online': str(v['online']), 'other': str(v['other']),
                      'invoice': str(v['invoice']), 'balance': str(balance), 'seeded': v['seeded']})
+    from .models import PTCPayment, PurchaseOrder
+
+    payments = [{
+        'id': p.id, 'date': p.date.isoformat(), 'amount': str(p.amount), 'reference': p.reference,
+        'bank': p.bank, 'note': p.note, 'by': (p.created_by.get_full_name() or p.created_by.username) if p.created_by else '',
+    } for p in PTCPayment.objects.filter(date__gte=start, date__lte=end).select_related('created_by').order_by('date', 'id')]
+
+    # PTC invoices (and incentives / returns) for the month, one line per document.
+    docs = defaultdict(lambda: {'credit': D0, 'debit': D0})
+    for r in (qs.exclude(entry__source=JournalEntry.SOURCE_VOUCHER)
+              .values('entry__date', 'entry__reference', 'entry__source').annotate(d=Sum('debit'), c=Sum('credit'))):
+        key = (r['entry__date'], r['entry__reference'], r['entry__source'])
+        docs[key]['credit'] += r['c'] or D0
+        docs[key]['debit'] += r['d'] or D0
+    po_refs = dict(PurchaseOrder.objects.filter(po_number__in=[k[1] for k in docs])
+                   .values_list('po_number', 'ptc_reference_number'))
+    invoices = []
+    for (d, ref, source), v in sorted(docs.items(), key=lambda x: (x[0][0], x[0][1] or '')):
+        if ref == OPENING_REF:
+            kind = 'Opening SAP balance'
+        elif ref in po_refs:
+            kind = 'PTC invoice'
+        elif (ref or '').startswith('GDN'):
+            kind = 'PTC receiving (Godown Sheet)'
+        else:
+            kind = 'Other'
+        invoices.append({'date': d.isoformat(), 'document': ref, 'invoice_no': po_refs.get(ref, ''), 'kind': kind,
+                         'invoice': str(v['credit']), 'other': str(v['debit'])})
+
+    online_all, other_all, invoice_all = _split(_lines(party))
+    today_balance = online_all + other_all - invoice_all
+    has_opening = JournalLine.objects.filter(party=party, entry__reference=OPENING_REF).exists()
     return {
         'month': f'{year:04d}-{month:02d}', 'opening': str(opening), 'rows': rows,
         'totals': {k: str(v) for k, v in totals.items()}, 'closing': str(balance),
+        'payments': payments, 'invoices': invoices,
+        'balance_now': str(today_balance), 'opening_set': has_opening,
     }
 
 
@@ -105,3 +145,65 @@ def save_online(values, user):
         )
         changed += 1
     return {'days_changed': changed}
+
+
+def sync_day(day, user):
+    """Post the day's online total = the sum of its recorded payments."""
+    from .models import PTCPayment
+    total = PTCPayment.objects.filter(date=day).aggregate(s=Sum('amount'))['s'] or D0
+    return save_online({day.isoformat(): str(total)}, user)
+
+
+@transaction.atomic
+def add_payment(data, user):
+    from .models import PTCPayment
+    try:
+        day = datetime.date.fromisoformat(str(data.get('date')))
+        amount = Decimal(str(data.get('amount') or '0').replace(',', '')).quantize(Decimal('0.01'))
+    except (ValueError, ArithmeticError):
+        raise ValueError('Give a valid date and amount.')
+    if amount <= 0:
+        raise ValueError('The amount must be more than zero.')
+    p = PTCPayment.objects.create(date=day, amount=amount, reference=(data.get('reference') or '')[:60],
+                                  bank=(data.get('bank') or '')[:60], note=(data.get('note') or '')[:200],
+                                  created_by=user)
+    sync_day(day, user)
+    return p
+
+
+@transaction.atomic
+def delete_payment(payment_id, user):
+    from .models import PTCPayment
+    p = PTCPayment.objects.filter(id=payment_id).first()
+    if p is None:
+        raise ValueError('Payment not found.')
+    day = p.date
+    p.delete()
+    sync_day(day, user)
+
+
+@transaction.atomic
+def set_opening(data, user):
+    """
+    The SAP balance with PTC before the first day in the system (+ = advance with PTC,
+    - = owed to PTC). Posted against owner's equity; setting it again posts only the change.
+    """
+    party = ptc_party()
+    try:
+        day = datetime.date.fromisoformat(str(data.get('date')))
+        target = Decimal(str(data.get('amount') or '0').replace(',', '')).quantize(Decimal('0.01'))
+    except (ValueError, ArithmeticError):
+        raise ValueError('Give a valid date and amount.')
+    agg = JournalLine.objects.filter(party=party, entry__reference=OPENING_REF).aggregate(d=Sum('debit'), c=Sum('credit'))
+    delta = target - ((agg['d'] or D0) - (agg['c'] or D0))
+    if not delta:
+        return
+    amount = abs(delta)
+    ptc = {'account': ChartOfAccount.ACCOUNTS_PAYABLE, 'party': party}
+    equity = {'account': ChartOfAccount.OWNER_EQUITY}
+    lines = ([{**ptc, 'debit': amount}, {**equity, 'credit': amount}] if delta > 0
+             else [{**equity, 'debit': amount}, {**ptc, 'credit': amount}])
+    JournalEntry.create_posted(
+        source=JournalEntry.SOURCE_OPENING_BALANCE, date=day, reference=OPENING_REF, lines=lines,
+        narration=f'Opening SAP balance with PTC: {target} ({delta:+})', created_by=user,
+    )
