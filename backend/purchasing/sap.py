@@ -49,6 +49,17 @@ def _split(qs):
     return ((pay['d'] or D0) - (pay['c'] or D0), rest['d'] or D0, rest['c'] or D0)
 
 
+def _net(reference, debit, credit):
+    """
+    Godown Sheet PTC receiving is re-posted as +/- corrections under one reference per day, so it
+    is netted (a correction is not a return from PTC). Invoices and incentives stay gross.
+    """
+    if (reference or '').startswith('GDN'):
+        net = credit - debit
+        return (-net, D0) if net < 0 else (D0, net)
+    return debit, credit
+
+
 def month_sheet(year, month):
     party = ptc_party()
     start = datetime.date(year, month, 1)
@@ -62,9 +73,10 @@ def month_sheet(year, month):
               .values('entry__date').annotate(d=Sum('debit'), c=Sum('credit'))):
         days[r['entry__date']]['online'] += (r['d'] or D0) - (r['c'] or D0)
     for r in (qs.exclude(entry__source=JournalEntry.SOURCE_VOUCHER)
-              .values('entry__date').annotate(d=Sum('debit'), c=Sum('credit'))):
-        days[r['entry__date']]['other'] += r['d'] or D0
-        days[r['entry__date']]['invoice'] += r['c'] or D0
+              .values('entry__date', 'entry__reference').annotate(d=Sum('debit'), c=Sum('credit'))):
+        d, c = _net(r['entry__reference'], r['d'] or D0, r['c'] or D0)
+        days[r['entry__date']]['other'] += d
+        days[r['entry__date']]['invoice'] += c
     for d in (qs.filter(entry__source=JournalEntry.SOURCE_VOUCHER, entry__narration__icontains='seeded')
               .values_list('entry__date', flat=True).distinct()):
         days[d]['seeded'] = True
@@ -95,6 +107,12 @@ def month_sheet(year, month):
         key = (r['entry__date'], r['entry__reference'], r['entry__source'])
         docs[key]['credit'] += r['c'] or D0
         docs[key]['debit'] += r['d'] or D0
+    for key in list(docs):
+        d, c = _net(key[1], docs[key]['debit'], docs[key]['credit'])
+        if not d and not c:
+            del docs[key]   # a Godown Sheet entry that was corrected back to nothing
+        else:
+            docs[key] = {'debit': d, 'credit': c}
     po_refs = dict(PurchaseOrder.objects.filter(po_number__in=[k[1] for k in docs])
                    .values_list('po_number', 'ptc_reference_number'))
     invoices = []
