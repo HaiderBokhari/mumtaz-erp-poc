@@ -7,7 +7,9 @@ date, one column per brand / Velo SKU like the sales entry sheet:
     + Free / scheme stock         (entered here)
     + Depot transfer in / - out   (entered here)  +/- other transfers (system)
     - Issued to DRs, + Returned by DRs            (from the sales entry)
-    - Wholesale (mandi device + scattered W/S)    (from the sales entry)
+    - Wholesale (mandi device)                    (from the sales entry)
+    Mandi pending +/- (memo, not in closing): mandi sold physically less mandi
+    sold in BIZOM, for the day and as a running balance
     - Sales entered directly (no issuance)        (from the sales entry)
     - RTFs, - Shop sale                           (from the sales entry, by device)
     - D&D, - Missing stock from CBC, +/- Swap     (entered here)
@@ -133,15 +135,11 @@ def day_sheet(day):
     groups = _dr_groups()
     by_group_sales = defaultdict(lambda: defaultdict(lambda: D0))
     channel_sales = defaultdict(lambda: defaultdict(lambda: D0))
-    # Wholesale (team request 11 Dec 2026): the mandi device's sales plus scattered wholesale by DRs,
-    # shown on their own line rather than inside the DR lines.
+    # Wholesale (Kamran, 11 Dec 2026): the single mandi device, on its own line.
     for r in (ActualSale.objects.filter(date=day, sku_id__in=list(sku_col))
-              .values('dr_id', 'sku_id', 'channel_type', 'bucket').annotate(q=Sum('quantity_m'))):
+              .values('dr_id', 'sku_id', 'channel_type').annotate(q=Sum('quantity_m'))):
         col = sku_col[r['sku_id']]
-        group = groups.get(r['dr_id'], 'dr')
-        if group == 'dr' and r['bucket'] == 'SCATTERED':
-            group = 'wholesale'
-        by_group_sales[group][col] += r['q']
+        by_group_sales[groups.get(r['dr_id'], 'dr')][col] += r['q']
         channel_sales[r['channel_type'] or 'DD'][col] += r['q']
     for iss in DRIssuance.objects.filter(date=day):
         if groups.get(iss.dr_id, 'dr') != 'dr':
@@ -153,6 +151,8 @@ def day_sheet(day):
     rows['rtf'] = by_group_sales['rtf']
     rows['wholesale'] = by_group_sales['wholesale']
     rows['shop_sale'] = by_group_sales['shop']
+
+    _mandi_pending(day, sku_col, rows)
 
     counts = {sku_col[c.sku_id]: c.counted for c in GodownCount.objects.filter(date=day, sku_id__in=list(sku_col))}
     out = {}
@@ -166,7 +166,8 @@ def day_sheet(day):
                           + sum((g(kind) for kind in KIND_EFFECT if kind not in REASON_KINDS), D0))
         cell = {key: str(rows[key][k]) for key in (
             'opening', 'po_received', 'other_transfers', 'other_adjustments', 'issued', 'returned',
-            'direct_sales', 'rtf', 'shop_sale', 'wholesale', *KIND_EFFECT)}
+            'direct_sales', 'rtf', 'shop_sale', 'wholesale', 'mandi_pending_day', 'mandi_pending',
+            *KIND_EFFECT)}
         cell['system_closing'] = str(system_closing)
         cell['closing'] = str(system_closing + reasons)
         if k in counts:
@@ -182,6 +183,32 @@ def day_sheet(day):
         'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT[k][0], 'reason': k in REASON_KINDS}
                   for k, lbl in M.KIND_CHOICES],
     }
+
+
+def _mandi_pending(day, sku_col, rows):
+    """
+    Mandi pending (Kamran, 11 Dec 2026): what the mandi device sold physically
+    less what was entered as mandi sale in BIZOM. Sold 2 and BIZOM 1 -> +1;
+    next day sold 1 and BIZOM 3 -> -2 for the day, -1 balance. A memo line, like
+    the Madam adjustment: it does not change the godown stock.
+    """
+    from django.db.models import Case, CharField, F, Value, When
+
+    from distribution.models import ActualSale, SalesOrder, SalesOrderLine
+
+    actual = ActualSale.objects.filter(date__lte=day, channel_type='MANDI', sku_id__in=list(sku_col))
+    company = (SalesOrderLine.objects
+               .filter(sales_order__order_date__lte=day, sales_order__status=SalesOrder.STATUS_CONFIRMED,
+                       sales_order__source=SalesOrder.SOURCE_BIZOM_UPLOAD, sku_id__in=list(sku_col))
+               .annotate(ch=Case(When(sales_order__dr__profile__sales_channel='MANDI', then=Value('MANDI')),
+                                 default=F('sales_order__channel__channel_type'), output_field=CharField()))
+               .filter(ch='MANDI'))
+    for qs, date_field, qty, sign in ((actual, 'date', 'quantity_m', 1),
+                                      (company, 'sales_order__order_date', 'quantity', -1)):
+        for r in qs.values('sku_id').annotate(q=Sum(qty)):
+            rows['mandi_pending'][sku_col[r['sku_id']]] += sign * r['q']
+        for r in qs.filter(**{date_field: day}).values('sku_id').annotate(q=Sum(qty)):
+            rows['mandi_pending_day'][sku_col[r['sku_id']]] += sign * r['q']
 
 
 def _party(name, party_type):

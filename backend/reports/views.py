@@ -456,8 +456,11 @@ class RTMView(APIView):
     buys it on four or more separate days is an Active Handler.
 
     Built from BIZOM invoices (company book), which carry the outlet; a
-    "purchase" is a day with an invoice for that outlet, DR and SKU. Month to
-    date: ?month=YYYY-MM, optionally ?date= to stop at that day.
+    "purchase" is a day with invoices for that outlet, DR and SKU (several
+    invoices on one day count once, Awais 11 Dec 2026). Month to date:
+    ?month=YYYY-MM, optionally ?date= to stop at that day. ?scope=day shows
+    only outlets billed on that day (their active status still MTD), since
+    the team tracks RTM daily and reads it as MTD.
     """
     permission_classes = [IsAuthenticated]
     ACTIVE_MIN = 4
@@ -472,6 +475,7 @@ class RTMView(APIView):
         day = request.query_params.get('date')
         if day:
             end = min(end, datetime.date.fromisoformat(day))
+        scope = 'day' if request.query_params.get('scope') == 'day' and day else 'mtd'
         columns = entry_columns()
         sku_col = {s.id: column_for_sku(s, columns) for s in SKU.objects.all()}
 
@@ -489,6 +493,8 @@ class RTMView(APIView):
         dr_active_outlets = defaultdict(set)
         col_tot = defaultdict(lambda: {'unique': 0, 'active': 0})
         for (dr_id, shop_id, col), days in visits.items():
+            if scope == 'day' and end not in days:
+                continue
             active = len(days) >= self.ACTIVE_MIN
             cells[dr_id][col]['unique'] += 1
             col_tot[col]['unique'] += 1
@@ -506,7 +512,170 @@ class RTMView(APIView):
         } for u in drs]
         return Response({
             'month': label, 'months': months, 'through': end.isoformat(), 'active_min': self.ACTIVE_MIN,
+            'scope': scope,
             'columns': [{k: c[k] for k in ('key', 'label', 'section', 'group')} for c in columns],
             'rows': rows, 'column_totals': col_tot,
             'outlets': len(set().union(*dr_outlets.values())) if dr_outlets else 0,
+        })
+
+
+def _shift_month(d, months):
+    """First day of the month `months` away from d's month."""
+    idx = d.year * 12 + d.month - 1 + months
+    return datetime.date(idx // 12, idx % 12 + 1, 1)
+
+
+def _same_days(month_start, n_days):
+    """Days 1..n of the month starting month_start, clipped to that month's length."""
+    last = (_shift_month(month_start, 1) - datetime.timedelta(days=1)).day
+    return month_start, month_start.replace(day=min(n_days, last))
+
+
+class ScorecardView(APIView):
+    """
+    Sales scorecard (Awais, 11 Dec 2026): this month to date SKU-wise or
+    channel-wise beside the same days of last month, of the last quarter
+    (average of the three months before) and of the same month last year,
+    so the month's gaps can be filled in time. The DR targets are one total
+    per DR (their target sheet), so they are compared once, with the sales of
+    the DRs that have a target: achievement, gap and M needed per day left.
+
+    ?month=YYYY-MM, ?date= (through; default the last day with sales),
+    ?by=sku|channel, ?book=company (BIZOM, default) | actual. Volume in M.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def _volumes(self, book, by, start, end, sku_col):
+        out = defaultdict(lambda: D0)
+        if book == 'actual':
+            qs = _actual_rows(start, end)
+            if by == 'channel':
+                for r in qs.values('channel_type').annotate(q=Sum('quantity_m')):
+                    out[r['channel_type'] or 'DD'] += r['q']
+            else:
+                for r in qs.values('sku_id').annotate(q=Sum('quantity_m')):
+                    col = sku_col.get(r['sku_id'])
+                    if col:
+                        out[col] += r['q']
+        else:
+            qs = _company_lines(start, end)
+            if by == 'channel':
+                qs = qs.annotate(ch=CompanyVsActualView.GROUPS['channel'][0])
+                for r in qs.values('ch').annotate(q=Sum('quantity')):
+                    out[r['ch'] or 'DD'] += r['q']
+            else:
+                for r in qs.values('sku_id').annotate(q=Sum('quantity')):
+                    col = sku_col.get(r['sku_id'])
+                    if col:
+                        out[col] += r['q']
+        return out
+
+    def get(self, request):
+        from catalog.models import SKU
+        from distribution.actual_entry import column_for_sku, entry_columns
+        from distribution.channels import LABELS, ORDER
+        from distribution.models import SalesTarget
+
+        start, month_end, label, months = month_range(request)
+        by = 'channel' if request.query_params.get('by') == 'channel' else 'sku'
+        book = 'actual' if request.query_params.get('book') == 'actual' else 'company'
+        day = request.query_params.get('date')
+        if day:
+            through = min(month_end, datetime.date.fromisoformat(day))
+        else:
+            if book == 'actual':
+                last = _actual_rows(start, month_end).aggregate(d=Max('date'))['d']
+            else:
+                last = _company_lines(start, month_end).aggregate(d=Max('sales_order__order_date'))['d']
+            through = last or min(month_end, timezone.localdate())
+        n = through.day
+
+        columns = entry_columns()
+        sku_col = {s.id: column_for_sku(s, columns) for s in SKU.objects.all()}
+        vol = lambda a, b: self._volumes(book, by, a, b, sku_col)  # noqa: E731
+
+        current = vol(start, through)
+        lm_start = _shift_month(start, -1)
+        last_month = vol(*_same_days(lm_start, n))
+        last_month_full = vol(lm_start, start - datetime.timedelta(days=1))
+        # Last quarter: average of the three months before, over the months that have sales.
+        quarter_sum = defaultdict(lambda: D0)
+        quarter_months, quarter_used = [], 0
+        for back in (1, 2, 3):
+            ms = _shift_month(start, -back)
+            quarter_months.append(ms.strftime('%Y-%m'))
+            v = vol(*_same_days(ms, n))
+            if v:
+                quarter_used += 1
+                for k, q in v.items():
+                    quarter_sum[k] += q
+        quarter = defaultdict(lambda: D0, {k: q / quarter_used for k, q in quarter_sum.items()} if quarter_used else {})
+        ly_start = _shift_month(start, -12)
+        last_year = vol(*_same_days(ly_start, n))
+
+        days_left = (month_end - through).days
+        dr_targets = dict(SalesTarget.objects.filter(year=start.year, month=start.month)
+                          .values('dr_id').annotate(q=Sum('target_volume_m')).values_list('dr_id', 'q'))
+        target_total = sum(dr_targets.values(), D0)
+        if book == 'actual':
+            target_sales = _actual_rows(start, through).filter(dr_id__in=list(dr_targets)).aggregate(q=Sum('quantity_m'))['q']
+        else:
+            target_sales = _company_lines(start, through).filter(
+                sales_order__dr_id__in=list(dr_targets)).aggregate(q=Sum('quantity'))['q']
+        target_sales = target_sales or D0
+        gap = max(target_total - target_sales, D0)
+        target = {
+            'drs': len(dr_targets), 'target': target_total, 'sales': target_sales,
+            'achievement_pct': round(_f(target_sales) / _f(target_total) * 100, 1) if target_total else None,
+            'gap': gap, 'per_day_needed': round(_f(gap) / days_left, 3) if days_left else None,
+            # pace: where the month ends if the rest of it goes like the days so far
+            'projected': round(_f(target_sales) / n * (month_end.day), 3) if n else None,
+        } if dr_targets else None
+
+        def pct(cur, base):
+            return round(_f(cur - base) / _f(base) * 100, 1) if base else None
+
+        if by == 'channel':
+            keys = [k for k in ORDER if any(k in d for d in (current, last_month, quarter, last_year))]
+            keys += [k for k in set(current) | set(last_month) | set(quarter) | set(last_year) if k not in keys]
+            meta = {k: {'label': LABELS.get(k, k), 'section': '', 'group': ''} for k in keys}
+        else:
+            keys = [c['key'] for c in columns]
+            meta = {c['key']: {'label': c['label'], 'section': c['section'], 'group': c['group']} for c in columns}
+
+        def row(key, cur, lm, q, ly, lmf):
+            r = {'key': key, **meta.get(key, {'label': key, 'section': '', 'group': ''}),
+                 'current': cur, 'last_month': lm, 'last_month_pct': pct(cur, lm),
+                 'last_quarter': round(q, 3), 'last_quarter_pct': pct(cur, q),
+                 'last_year': ly, 'last_year_pct': pct(cur, ly), 'last_month_full': lmf,
+                 # what is still needed to finish level with last month's full total
+                 'to_match_last_month': max(lmf - cur, D0)}
+            return r
+
+        rows = [row(k, current[k], last_month[k], quarter[k], last_year[k], last_month_full[k]) for k in keys]
+        rows = [r for r in rows if any(_f(r[f]) for f in ('current', 'last_month', 'last_quarter', 'last_year'))]
+        tot = lambda d: sum(d.values(), D0)  # noqa: E731
+        sections = {}
+        if by == 'sku':
+            for sec in ('FMC', 'NC'):
+                ks = [c['key'] for c in columns if c['section'] == sec]
+                pick = lambda d: sum((d[k] for k in ks), D0)  # noqa: E731
+                sections[sec] = row(sec, pick(current), pick(last_month), pick(quarter), pick(last_year),
+                                    pick(last_month_full))
+        total = row('total', tot(current), tot(last_month), tot(quarter), tot(last_year), tot(last_month_full))
+
+        def has(ms, me):
+            return (_actual_rows(ms, me).exists() if book == 'actual' else _company_lines(ms, me).exists())
+
+        return Response({
+            'month': label, 'months': months, 'by': by, 'book': book,
+            'through': through.isoformat(), 'days': n, 'days_left': days_left,
+            'periods': {
+                'last_month': {'label': lm_start.strftime('%b %Y'), 'has_data': has(*_same_days(lm_start, n))},
+                'last_quarter': {'label': ', '.join(datetime.date.fromisoformat(m + '-01').strftime('%b')
+                                                    for m in reversed(quarter_months)),
+                                 'has_data': quarter_used > 0, 'months_with_data': quarter_used},
+                'last_year': {'label': ly_start.strftime('%b %Y'), 'has_data': has(*_same_days(ly_start, n))},
+            },
+            'rows': rows, 'sections': sections, 'total': total, 'target': target,
         })

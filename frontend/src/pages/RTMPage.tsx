@@ -10,6 +10,7 @@ interface RTMResponse {
   months: string[]
   through: string
   active_min: number
+  scope: 'mtd' | 'day'
   columns: Column[]
   rows: Row[]
   column_totals: Record<string, Cell>
@@ -25,6 +26,7 @@ export default function RTMPage() {
   const [date, setDate] = useState('')
   const [view, setView] = useState<View>('both')
   const [section, setSection] = useState<Section>('FMC')
+  const [scope, setScope] = useState<'mtd' | 'day'>('mtd')
   const [data, setData] = useState<RTMResponse | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -34,10 +36,11 @@ export default function RTMPage() {
     if (date) params.month = date.slice(0, 7)
     else if (month) params.month = month
     if (date) params.date = date
+    if (date && scope === 'day') params.scope = 'day'
     api.get<RTMResponse>('reports/rtm/', { params })
       .then((res) => { setData(res.data); setMonth(res.data.month) })
       .finally(() => setLoading(false))
-  }, [month, date])
+  }, [month, date, scope])
 
   const cols = (data?.columns ?? []).filter((c) => c.section === section)
   const groups: { label: string; span: number }[] = []
@@ -60,8 +63,9 @@ export default function RTMPage() {
           <h1 className="text-xl font-semibold">RTM: Unique &amp; Active Handlers{month && ` — ${monthLabel(month)}`}</h1>
           <p className="text-sm text-slate-500 max-w-3xl">
             An outlet that buys a SKU from a DR once is a <b>Unique Handler</b> of that SKU; one that buys it on
-            {' '}{data?.active_min ?? 4} or more days is an <b>Active Handler</b>. Month to date{data ? `, through ${data.through}` : ''},
-            from BIZOM invoices.
+            {' '}{data?.active_min ?? 4} or more days is an <b>Active Handler</b> (several invoices on one day count once).
+            {data?.scope === 'day' ? ` Outlets billed on ${data.through} only, active status month to date.` : ` Month to date${data ? `, through ${data.through}` : ''}.`}
+            {' '}From BIZOM invoices.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 no-print">
@@ -86,7 +90,17 @@ export default function RTMPage() {
             up to
             <input type="date" className="input w-auto py-1" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-          {date && <button className="text-xs text-brand-600" onClick={() => setDate('')}>whole month</button>}
+          {date && (
+            <div className="flex rounded-lg border border-slate-300 overflow-hidden text-sm">
+              {(['mtd', 'day'] as const).map((v) => (
+                <button key={v} onClick={() => setScope(v)}
+                  className={`px-3 py-1.5 ${scope === v ? 'bg-brand-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}>
+                  {v === 'mtd' ? 'MTD' : 'This day only'}
+                </button>
+              ))}
+            </div>
+          )}
+          {date && <button className="text-xs text-brand-600" onClick={() => { setDate(''); setScope('mtd') }}>whole month</button>}
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
       </div>

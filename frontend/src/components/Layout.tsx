@@ -10,6 +10,7 @@ const NAV_ITEMS = [
   { to: '/dr-payout', label: 'DR Salary & Commission', icon: '🧮' },
   { to: '/sd20', label: 'SD-20 Sales Register', icon: '📒' },
   { to: '/rtm', label: 'RTM (Unique / Active)', icon: '🎯' },
+  { to: '/scorecard', label: 'Scorecard', icon: '📈' },
   { to: '/godown-sheet', label: 'Godown Sheet', icon: '🏭' },
   { to: '/catalog', label: 'Brands & SKUs', icon: '📦' },
   { to: '/warehouses', label: 'Warehouses & Stock', icon: '🏬' },

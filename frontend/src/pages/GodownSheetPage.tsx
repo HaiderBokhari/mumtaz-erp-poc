@@ -31,7 +31,7 @@ const LINES: Line[] = [
   { type: 'auto', key: 'other_transfers', label: 'Other transfers', sign: '±', hideIfZero: true },
   { type: 'auto', key: 'issued', label: 'Issued to DRs', sign: '−' },
   { type: 'auto', key: 'returned', label: 'Returned by DRs', sign: '+' },
-  { type: 'auto', key: 'wholesale', label: 'Wholesale (mandi + scattered W/S)', sign: '−' },
+  { type: 'auto', key: 'wholesale', label: 'Wholesale (mandi device)', sign: '−' },
   { type: 'auto', key: 'direct_sales', label: 'Sales entered without issuance', sign: '−', hideIfZero: true },
   { type: 'auto', key: 'rtf', label: "RTF's", sign: '−' },
   { type: 'auto', key: 'shop_sale', label: 'Shop sale', sign: '−' },
@@ -49,6 +49,10 @@ const LINES: Line[] = [
   { type: 'input', kind: 'OTHER', label: 'Other (write the reason)', sign: '±' },
   { type: 'total', key: 'unexplained', label: 'Still unexplained', tone: 'diff' },
   { type: 'total', key: 'closing', label: 'Closing balance' },
+  // Kamran, 11 Dec 2026: mandi sold physically less mandi entered in BIZOM; a memo, not in the closing.
+  { type: 'heading', label: 'Mandi pending (sold − BIZOM), not in closing' },
+  { type: 'auto', key: 'mandi_pending_day', label: 'Pending today', sign: '±' },
+  { type: 'auto', key: 'mandi_pending', label: 'Pending balance', sign: '±' },
 ]
 const INPUT_KINDS = LINES.flatMap((l) => (l.type === 'input' ? [l.kind] : []))
 const NOTE_KINDS: Record<string, string> = {
@@ -290,8 +294,9 @@ export default function GodownSheetPage() {
         </table>
       </div>
       <p className="text-xs text-slate-500">
-        The opening stock is on Hamza&rsquo;s Closing DSR; closing here includes it. Wholesale is the mandi device&rsquo;s sales
-        plus scattered wholesale entered by DRs. RTF&rsquo;s and shop sale are what was entered for the RTF and shop-sale devices
+        The opening stock is on Hamza&rsquo;s Closing DSR; closing here includes it. Wholesale is the mandi device&rsquo;s sales.
+        Mandi pending is the mandi sold physically less the mandi sale entered in BIZOM: + means BIZOM still has to be
+        entered, − means BIZOM is ahead. It does not change the stock. RTF&rsquo;s and shop sale are what was entered for the RTF and shop-sale devices
         in Daily Sales Entry. Received from PTC is booked as payable to
         PTC; depot transfers as payable to / receivable from that depot; D&amp;D, missing stock, swap and the reasons as stock
         adjustments, all at cost. Arrow keys move between cells.
