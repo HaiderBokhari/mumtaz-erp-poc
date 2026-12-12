@@ -165,6 +165,7 @@ def day_sheet(day):
     rows['shop_sale'] = by_group_sales['shop']
 
     _mandi_pending(day, sku_col, rows)
+    _dsr_opening(day, sku_col, wh_ids, rows)
 
     counts = {sku_col[c.sku_id]: c.counted for c in GodownCount.objects.filter(date=day, sku_id__in=list(sku_col))}
     out = {}
@@ -178,7 +179,7 @@ def day_sheet(day):
                           + sum((g(kind) for kind in KIND_EFFECT if kind not in REASON_KINDS), D0))
         cell = {key: str(rows[key][k]) for key in (
             'opening', 'po_received', 'other_transfers', 'other_adjustments', 'issued', 'returned',
-            'direct_sales', 'rtf', 'shop_sale', 'wholesale', 'mandi_pending_day', 'mandi_pending',
+            'direct_sales', 'rtf', 'shop_sale', 'wholesale', 'mandi_pending_day', 'mandi_pending', 'dsr_opening',
             *KIND_EFFECT)}
         cell['system_closing'] = str(system_closing)
         cell['closing'] = str(system_closing + reasons)
@@ -196,6 +197,41 @@ def day_sheet(day):
         'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT[k][0], 'reason': k in REASON_KINDS}
                   for k, lbl in M.KIND_CHOICES],
     }
+
+
+# Godown-sheet lines that count on the Closing DSR besides sales: receipts, free stock,
+# transfers, D&D and missing outers. Swap and the count-difference reasons are godown-side.
+DSR_KINDS = [M.KIND_PTC, M.KIND_FREE, M.KIND_DEPOT_IN, M.KIND_DEPOT_OUT, M.KIND_DND, M.KIND_MISSING_CBC]
+
+
+def _dsr_opening(day, sku_col, wh_ids, rows):
+    """
+    Hamza's Closing DSR keeps its own running book (12 Dec 2026): opening is the
+    previous day's DSR closing, plus PTC receiving (entered by Akhtar on this sheet),
+    less the channel-wise sale from his sale file, = closing, which he then matches
+    with Akhtar's godown. So the DSR opening for a day is the opening stock loaded
+    into the system, plus every earlier day's receipts / free stock / transfers /
+    D&D / missing, less every earlier day's sale-file sales.
+    """
+    from distribution.models import ActualSale
+
+    out = rows['dsr_opening']
+    skus = list(sku_col)
+    ledger = StockLedgerEntry.objects.filter(warehouse_id__in=wh_ids, sku_id__in=skus)
+    for r in (ledger.filter(entry_type=StockLedgerEntry.OPENING_BALANCE, created_at__date__lte=day)
+              .values('sku_id').annotate(q=Sum('quantity_change'))):
+        out[sku_col[r['sku_id']]] += r['q']
+    for r in (ledger.filter(created_at__date__lt=day, entry_type__in=[
+                StockLedgerEntry.PURCHASE_IN, StockLedgerEntry.PURCHASE_RETURN_OUT,
+                StockLedgerEntry.TRANSFER_IN, StockLedgerEntry.TRANSFER_OUT])
+              .exclude(reference__startswith=REF_PREFIX).values('sku_id').annotate(q=Sum('quantity_change'))):
+        out[sku_col[r['sku_id']]] += r['q']
+    for r in (M.objects.filter(date__lt=day, kind__in=DSR_KINDS, sku_id__in=skus)
+              .values('sku_id').annotate(q=Sum('quantity'))):
+        out[sku_col[r['sku_id']]] += r['q']
+    for r in (ActualSale.objects.filter(date__lt=day, sku_id__in=skus)
+              .values('sku_id').annotate(q=Sum('quantity_m'))):
+        out[sku_col[r['sku_id']]] -= r['q']
 
 
 def _mandi_pending(day, sku_col, rows):

@@ -731,16 +731,22 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
   const totalSale = (c: string) => ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP'].reduce((s, k) => s + ch(c, k), 0)
   const section = Object.fromEntries(cols.map((c) => [c.key, c.section]))
   const toPacks = (c: string, m: number) => m * Number(cells[c]?.packs_per_m || (section[c] === 'FMC' ? 5 : 10))
-  const rows: { label: string; get?: (c: string) => number; strong?: boolean; pending?: boolean; outers?: boolean }[] = [
-    { label: 'Opening balance', get: (c) => v(c, 'opening'), strong: true },
-    { label: 'Received (PTC)', get: (c) => v(c, 'PTC_RECEIVED') + v(c, 'po_received') },
+  // Hamza's own running book (12 Dec 2026): opening = yesterday's DSR closing; + PTC receiving and the
+  // godown-sheet lines below; − channel-wise sale from the sale file; closing is then matched with the godown.
+  const received = (c: string) => v(c, 'PTC_RECEIVED') + v(c, 'po_received')
+  const transfer = (c: string) => v(c, 'DEPOT_IN') + v(c, 'DEPOT_OUT') + v(c, 'other_transfers')
+  const dsrClosing = (c: string) => v(c, 'dsr_opening') + received(c) + transfer(c) + v(c, 'FREE_STOCK')
+    + v(c, 'DND') + v(c, 'MISSING_CBC') - totalSale(c)
+  const rows: { label: string; get?: (c: string) => number; strong?: boolean; pending?: boolean; outers?: boolean; tone?: 'diff' }[] = [
+    { label: 'Opening balance', get: (c) => v(c, 'dsr_opening'), strong: true },
+    { label: 'Received (PTC)', get: received },
     { label: 'DD sale total', get: (c) => ch(c, 'DD') },
     { label: 'VDD sale total', get: (c) => ch(c, 'VDD') },
     { label: 'DD W/S total (urban scattered)', get: (c) => ch(c, 'WS') },
     { label: 'Mandi', get: (c) => ch(c, 'MANDI') },
     { label: 'VDD W/S total (rural scattered)', get: (c) => ch(c, 'VWS') },
     { label: 'Shop sale', get: (c) => ch(c, 'SHOP') },
-    { label: 'Transfer', get: (c) => v(c, 'DEPOT_IN') + v(c, 'DEPOT_OUT') + v(c, 'other_transfers') },
+    { label: 'Transfer', get: transfer },
     { label: 'Total sale', get: totalSale, strong: true },
     { label: 'Free stock', get: (c) => v(c, 'FREE_STOCK') },
     { label: 'D&D', get: (c) => Math.abs(v(c, 'DND')) },
@@ -749,8 +755,10 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
     { label: 'CAP RICH', pending: true },
     { label: 'Redemption', pending: true },
     { label: 'Dhaba activity', pending: true },
-    { label: 'Closing balance', get: (c) => v(c, 'closing'), strong: true },
-    { label: 'Closing balance in outers', get: (c) => toPacks(c, v(c, 'closing')), strong: true, outers: true },
+    { label: 'Closing balance', get: dsrClosing, strong: true },
+    { label: 'Closing balance in outers', get: (c) => toPacks(c, dsrClosing(c)), strong: true, outers: true },
+    { label: "Godown closing (Akhtar bhai's sheet)", get: (c) => v(c, 'closing') },
+    { label: 'Difference (DSR − godown)', get: (c) => dsrClosing(c) - v(c, 'closing'), tone: 'diff' },
   ]
   const fmt = (n: number) => (Number.isNaN(n) || Math.abs(n) < 0.0005 ? '' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
   // Cigarettes and Velo as separate tables (Kamran, 11 Dec 2026).
@@ -775,7 +783,8 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
             {rows.map((r) => (r.outers && sec.key === 'NC' ? { ...r, label: 'Closing balance in blisters' } : r)).map((r) => {
               const total = r.get ? sec.cols.reduce((s, c) => s + (r.get!(c.key) || 0), 0) : 0
               return (
-                <tr key={r.label} className={r.strong ? 'bg-slate-50 font-semibold' : r.pending ? 'text-slate-400' : ''}>
+                <tr key={r.label} className={r.strong ? 'bg-slate-50 font-semibold' : r.pending ? 'text-slate-400'
+                  : r.tone === 'diff' && Math.abs(total) >= 0.0005 ? 'text-red-600 font-medium' : ''}>
                   <td className={`sticky left-0 z-10 whitespace-nowrap ${r.strong ? 'bg-slate-50' : 'bg-white'}`}>{r.label}</td>
                   {sec.cols.map((c) => <td key={c.key} className="text-right">{r.get ? fmt(r.get(c.key)) : ''}</td>)}
                   <td className="text-right font-medium">{r.pending ? <span className="text-xs">waiting for details</span> : fmt(total)}</td>
@@ -787,8 +796,10 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
       </div>
       ))}
       <p className="text-xs text-slate-500">
-        From saved sales and the Godown Sheet for this day (save the sales first). Opening and closing are the physical
-        godown stock. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
+        Hamza&rsquo;s running book: opening is yesterday&rsquo;s DSR closing; add PTC receiving, transfers and free stock
+        from the Godown Sheet, less D&amp;D, short outers and the channel-wise sale from the sale file (save the sales
+        first) to get the closing. The last two rows match it with the godown closing on Akhtar bhai&rsquo;s sheet; a
+        difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
         (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). Trade offer, CAP RICH, Redemption and
         Dhaba activity will be added once we know what goes in them.
       </p>
