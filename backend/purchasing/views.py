@@ -2,6 +2,8 @@ from django.db.models import Sum
 from django.utils import timezone
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.views import APIView
 from rest_framework.response import Response
 
 from accounting.models import Party
@@ -106,3 +108,33 @@ class PurchaseReturnViewSet(viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({'detail': str(exc)}, status=400)
         return Response(PurchaseReturnSerializer(ret).data)
+
+
+class SapBalanceView(APIView):
+    """SAP balance with PTC, month by month (Kamran, 12 Dec 2026). See purchasing/sap.py."""
+
+    def get_permissions(self):
+        return [IsAuthenticated()]
+
+    def _allowed(self, request, action):
+        return request.user.is_superuser or request.user.has_perm(f'purchasing.{action}_purchaseorder')
+
+    def get(self, request):
+        from .sap import month_sheet
+        if not self._allowed(request, 'view'):
+            return Response({'detail': 'Not allowed.'}, status=403)
+        label = request.query_params.get('month') or timezone.localdate().strftime('%Y-%m')
+        year, month = map(int, label.split('-'))
+        return Response(month_sheet(year, month))
+
+    def post(self, request):
+        from .sap import month_sheet, save_online
+        if not self._allowed(request, 'add'):
+            return Response({'detail': 'Only the owner or distribution manager can enter SAP payments.'}, status=403)
+        try:
+            result = save_online(request.data.get('values') or {}, request.user)
+        except (ValueError, ArithmeticError) as exc:
+            return Response({'detail': str(exc)}, status=400)
+        label = request.data.get('month') or timezone.localdate().strftime('%Y-%m')
+        year, month = map(int, label.split('-'))
+        return Response({**month_sheet(year, month), 'saved': result})

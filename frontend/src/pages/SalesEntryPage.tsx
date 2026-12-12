@@ -101,6 +101,7 @@ export default function SalesEntryPage() {
   const [error, setError] = useState('')
 
   const [stock, setStock] = useState<Record<string, GodownCell> | null>(null)
+  const [loadTick, setLoadTick] = useState(0)
   function loadStock(day: string) {
     api.get<{ cells: Record<string, GodownCell> }>('godown-sheet/', { params: { date: day } })
       .then((r) => setStock(r.data.cells)).catch(() => setStock(null))
@@ -108,6 +109,7 @@ export default function SalesEntryPage() {
 
   function apply(res: DayResponse) {
     loadStock(res.date)
+    setLoadTick((t) => t + 1)
     setData(res)
     const g = toGrid(res)
     setGrid(g)
@@ -321,7 +323,7 @@ export default function SalesEntryPage() {
       </div>
 
       {mode === 'CLOSING' ? (
-        <ClosingDSR date={date} cols={cols} refreshKey={data.date + JSON.stringify(data.values).length} />
+        <ClosingDSR date={date} cols={cols} refreshKey={String(loadTick)} colByChannel={colByChannel} unsaved={changeCount} />
       ) : mode === 'ISSUANCE' ? (
         <IssuanceTable
           stock={stock}
@@ -715,7 +717,9 @@ function StockOutersRow({ cols, cells, trail }: { cols: Column[]; cells: Record<
  * BIZOM closing DSR for the day (team request 11 Dec 2026), in the rows of the
  * distributor's "Closing DSR" sheet, from saved sales and the godown sheet.
  */
-function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; refreshKey: string }) {
+function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
+  date: string; cols: Column[]; refreshKey: string; colByChannel: Record<string, Record<string, number>>; unsaved: number
+}) {
   const [cells, setCells] = useState<Record<string, GodownCell> | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -726,7 +730,8 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
   }, [date, refreshKey])
   if (error) return <div className="text-red-600 text-sm">{error}</div>
   if (!cells) return <div className="text-slate-500 text-sm">Loading...</div>
-  const ch = (c: string, k: string) => num(cells[c]?.channels?.[k])
+  // Channel-wise sale exactly as the Sale File shows it, including entries not saved yet (Hamza, 12 Dec 2026).
+  const ch = (c: string, k: string) => colByChannel[k]?.[c] ?? 0
   const v = (c: string, k: string) => num(cells[c]?.[k])
   const totalSale = (c: string) => ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP'].reduce((s, k) => s + ch(c, k), 0)
   const section = Object.fromEntries(cols.map((c) => [c.key, c.section]))
@@ -751,10 +756,6 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
     { label: 'Free stock', get: (c) => v(c, 'FREE_STOCK') },
     { label: 'D&D', get: (c) => Math.abs(v(c, 'DND')) },
     { label: 'Short outer (missing from CBC)', get: (c) => Math.abs(v(c, 'MISSING_CBC')) },
-    { label: 'Trade offer', pending: true },
-    { label: 'CAP RICH', pending: true },
-    { label: 'Redemption', pending: true },
-    { label: 'Dhaba activity', pending: true },
     { label: 'Closing balance', get: dsrClosing, strong: true },
     { label: 'Closing balance in outers', get: (c) => toPacks(c, dsrClosing(c)), strong: true, outers: true },
     { label: "Godown closing (Akhtar bhai's sheet)", get: (c) => v(c, 'closing') },
@@ -768,6 +769,12 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
   ]
   return (
     <div className="space-y-4">
+      {unsaved > 0 && (
+        <div className="rounded-lg bg-amber-50 text-amber-800 text-sm px-3 py-2">
+          {unsaved} change{unsaved > 1 ? 's' : ''} not saved yet: the sale rows include them, but the godown closing and
+          tomorrow&rsquo;s opening will only count them once you press Save.
+        </div>
+      )}
       {sections.map((sec) => (
       <div key={sec.key} className="card overflow-auto max-h-[calc(100vh-14rem)]">
         <table className="data-table text-sm">
@@ -797,11 +804,10 @@ function ClosingDSR({ date, cols, refreshKey }: { date: string; cols: Column[]; 
       ))}
       <p className="text-xs text-slate-500">
         Hamza&rsquo;s running book: opening is yesterday&rsquo;s DSR closing; add PTC receiving, transfers and free stock
-        from the Godown Sheet, less D&amp;D, short outers and the channel-wise sale from the sale file (save the sales
-        first) to get the closing. The last two rows match it with the godown closing on Akhtar bhai&rsquo;s sheet; a
+        from the Godown Sheet, less D&amp;D, short outers and the channel-wise sale from the sale file (the same totals as
+        the sale file) to get the closing. The last two rows match it with the godown closing on Akhtar bhai&rsquo;s sheet; a
         difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
-        (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). Trade offer, CAP RICH, Redemption and
-        Dhaba activity will be added once we know what goes in them.
+        (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). 
       </p>
     </div>
   )
