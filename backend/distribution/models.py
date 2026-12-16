@@ -406,9 +406,10 @@ class DRIssuance(models.Model):
     What the KPO issued to a DR in the morning and what came back in the
     evening, per sheet column, in M's — the distributor's ISSUANCE / RETURN
     rows (team request 23 Nov 2026: "Hamza puts brand-wise issuance and
-    return and gets the sales and its amount"). Sale = issued - returned,
-    and it is saved into the actual book as that DR's retail sale for the day
-    (see distribution.actual_entry.save_issuance).
+    return and gets the sales and its amount"). Sale = issued - returned;
+    less what the DR sold as scattered wholesale (Hamza, 16 Dec 2026), it is
+    saved into the actual book as that DR's retail sale for the day (see
+    distribution.actual_entry.sync_retail_from_issuance).
     """
 
     date = models.DateField(db_index=True)

@@ -3,6 +3,7 @@ import csv
 from django.db.models import Case, DecimalField, F, Sum, When
 from django.http import HttpResponse
 from django.utils import timezone
+from django.db import transaction
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import MultiPartParser
@@ -13,7 +14,7 @@ from warehouses.models import StockLedgerEntry
 
 from .bizom_upload import import_bizom_file
 from .imports import TEMPLATE_COLUMNS, import_ptc_sales_file
-from .actual_entry import day_grid, save_dashboard, save_day, save_issuance
+from .actual_entry import day_grid, save_dashboard, save_entry
 from .models import ActualSale, DRSettlement, PaymentReceipt, SalesOrder, SalesReturn, SalesTarget, Shop
 from .serializers import (
     DRSettlementSerializer, PaymentReceiptSerializer, SalesOrderSerializer, SalesReturnSerializer,
@@ -71,13 +72,13 @@ class ActualSaleViewSet(viewsets.ReadOnlyModelViewSet):
             return Response({'detail': 'date must be YYYY-MM-DD'}, status=400)
         if request.method == 'POST':
             try:
-                if 'dashboard' in request.data:
-                    save_dashboard(day, request.data.get('dashboard') or {}, request.user)
-                    summary = {'rows_changed': 0, 'drs_updated': 0}
-                elif 'issuance' in request.data:
-                    summary = save_issuance(day, request.data.get('issuance') or {}, request.user)
-                else:
-                    summary = save_day(day, request.data.get('values') or {}, request.user)
+                summary = {'rows_changed': 0, 'drs_updated': 0}
+                with transaction.atomic():
+                    if 'dashboard' in request.data:
+                        save_dashboard(day, request.data.get('dashboard') or {}, request.user)
+                    if 'issuance' in request.data or 'values' in request.data:
+                        summary = save_entry(day, request.user, issuance=request.data.get('issuance'),
+                                             values=request.data.get('values'))
             except (KeyError, ValueError, ArithmeticError) as exc:
                 return Response({'detail': f'Could not save: {exc}'}, status=400)
             return Response({**day_grid(day), 'saved': summary})

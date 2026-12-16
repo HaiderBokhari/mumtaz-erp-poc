@@ -3,6 +3,7 @@ import api from '../api/client'
 import BizomUpload from '../components/BizomUpload'
 import type { Paginated, SalesOrder, SKU, Shop, Warehouse } from '../types'
 import { formatMoney } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 const STATUS_COLORS: Record<string, string> = {
   DRAFT: 'bg-slate-200 text-slate-600',
@@ -139,6 +140,7 @@ export default function SalesOrdersPage() {
         <div className="card overflow-x-auto">
           <div className="flex items-center justify-between p-4 pb-0">
             <h2 className="font-medium">Daily distribution out/in stock summary</h2>
+            <ExcelButton filename="Daily distribution stock summary" className="btn-secondary no-print" />
             <button className="btn-secondary no-print" onClick={() => window.print()}>Print</button>
           </div>
           <table className="data-table">
@@ -204,6 +206,7 @@ export default function SalesOrdersPage() {
           <option value="">All shops (retailers/wholesalers)</option>
           {shops.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.channel_name})</option>)}
         </select>
+        <ExcelButton filename="BIZOM invoices" className="btn-secondary" />
         <button className="btn-secondary" onClick={() => window.print()}>Print</button>
       </div>
 

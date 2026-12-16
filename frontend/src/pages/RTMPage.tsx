@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import api from '../api/client'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
+import ExcelButton from '../components/ExcelButton'
+import type { Sheet } from '../utils/excel'
 
 interface Column { key: string; label: string; section: string; group: string }
 interface Cell { unique: number; active: number }
@@ -101,6 +103,7 @@ export default function RTMPage() {
             </div>
           )}
           {date && <button className="text-xs text-brand-600" onClick={() => { setDate(''); setScope('mtd') }}>whole month</button>}
+          {data && <ExcelButton filename={`RTM ${monthLabel(data.month)}${data.scope === 'day' ? ` ${data.through}` : ''}`} sheets={() => rtmSheets(data)} />}
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
       </div>
@@ -153,4 +156,37 @@ export default function RTMPage() {
       </p>
     </div>
   )
+}
+
+/** Unique and Active handlers on separate sheets, cigarettes and Velo side by side, as numbers. */
+function rtmSheets(data: RTMResponse): Sheet[] {
+  const cols = data.columns
+  const note = data.scope === 'day' ? `Outlets billed on ${data.through}` : `Month to date, through ${data.through}`
+  return (['unique', 'active'] as const).map((kind) => {
+    const title = `RTM ${kind === 'unique' ? 'Unique' : 'Active'} Handlers — ${monthLabel(data.month)} (${note})`
+    const groupRow: (string | null)[] = ['', '', '', '']
+    const merges: Sheet['merges'] = []
+    cols.forEach((c, i) => {
+      const prev = cols[i - 1]
+      const groupOf = (x: Column) => x.group || (x.section === 'NC' ? 'Velo' : 'Cigarettes')
+      const label = groupOf(c)
+      const prevLabel = prev ? groupOf(prev) : ''
+      if (label !== prevLabel) { groupRow.push(label); merges.push({ r: 2, c: 4 + i, rows: 1, cols: 1 }) }
+      else { groupRow.push(null); merges[merges.length - 1].cols += 1 }
+    })
+    const rows: Sheet['rows'] = [
+      [title], [],
+      groupRow,
+      ['DR', 'Code', 'Outlets', 'Active outlets', ...cols.map((c) => c.label)],
+      ...data.rows.map((r) => [r.name, r.code.replace('SGD_SGD_', ''), r.outlets, r.active_outlets,
+        ...cols.map((c) => r.cells[c.key]?.[kind] ?? 0)]),
+      ['Total', '', data.outlets, null, ...cols.map((c) => data.column_totals[c.key]?.[kind] ?? 0)],
+    ]
+    return {
+      name: kind === 'unique' ? 'Unique handlers' : 'Active handlers',
+      rows, merges,
+      boldRows: [0, 2, 3, rows.length - 1],
+      freeze: { rows: 4, cols: 1 },
+    }
+  })
 }

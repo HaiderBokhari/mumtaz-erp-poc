@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import api from '../api/client'
 import type { Employee, LeaveRequest, Paginated, SalaryPayment, Warehouse } from '../types'
 import { formatMoney } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 type Tab = 'employees' | 'salary' | 'leave'
 
@@ -179,6 +180,7 @@ function SalaryTab() {
   return (
     <div className="space-y-6">
       <div className="flex justify-between items-center no-print">
+        <ExcelButton filename="DR payouts" className="btn-secondary" />
         <button className="btn-secondary" onClick={() => window.print()}>Print payouts</button>
         <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>{showForm ? 'Cancel' : '+ Record Payment'}</button>
       </div>

@@ -3,6 +3,7 @@ import api from '../api/client'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
 import type { PayoutRow } from '../types'
 import { formatM, formatMoney } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 interface PayoutResponse {
   month: string
@@ -38,6 +39,7 @@ export default function PayoutPage() {
         </div>
         <div className="flex gap-2 no-print">
           <MonthPicker months={data.months} value={data.month} onChange={setMonth} />
+          <ExcelButton filename="DR Salary & Commission" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
       </div>

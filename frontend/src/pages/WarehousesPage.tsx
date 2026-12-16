@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import api from '../api/client'
 import type { Paginated, StockLevel, Warehouse } from '../types'
 import { formatNumber } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 export default function WarehousesPage() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
@@ -33,6 +34,7 @@ export default function WarehousesPage() {
           <h1 className="text-xl font-semibold">Warehouses &amp; Stock</h1>
           <p className="text-sm text-slate-500">Stock-on-hand report, filterable by warehouse, SKU or brand.</p>
         </div>
+        <ExcelButton filename="Stock" className="btn-secondary no-print" />
         <button className="btn-secondary no-print" onClick={() => window.print()}>Print</button>
       </div>
 

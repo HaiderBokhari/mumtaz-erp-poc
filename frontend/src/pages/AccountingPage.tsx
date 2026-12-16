@@ -5,6 +5,7 @@ import type {
   Paginated, Party, PartyLedger, Voucher,
 } from '../types'
 import { formatMoney } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 type Tab = 'parties' | 'vouchers' | 'statements'
 
@@ -76,6 +77,7 @@ function PartiesTab() {
       <div className="space-y-4">
         <div className="flex items-center justify-between no-print">
           <button className="btn-secondary" onClick={() => { setSelected(null); setLedger(null) }}>&larr; Back to parties</button>
+          <ExcelButton filename="Accounts" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
         <div className="card p-4">
@@ -399,6 +401,7 @@ function StatementsTab() {
             </button>
           ))}
         </div>
+        <ExcelButton filename="Accounts" className="btn-secondary" />
         <button className="btn-secondary" onClick={() => window.print()}>Print</button>
       </div>
 

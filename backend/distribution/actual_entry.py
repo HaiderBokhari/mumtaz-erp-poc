@@ -271,16 +271,14 @@ def save_day(day, grid, user):
     return {'rows_changed': changed_rows, 'drs_updated': drs_touched}
 
 
-@transaction.atomic
-def save_issuance(day, values, user):
+def save_issuance_rows(day, values, user):
     """
-    Apply the ISSUANCE / RETURN sheet: ``values`` is
+    Store the ISSUANCE / RETURN sheet: ``values`` is
     {dr_id: {column_key: {"issued": M, "returned": M}}}; either side may be
-    left out to keep what was saved. Each DR's sale (issued - returned) is
-    then saved as their retail sale for the day, so stock, accounts and
-    commission follow exactly as for the plain sales entry.
+    left out to keep what was saved. Returns {dr_id: columns touched} for
+    ``sync_retail_from_issuance``, which turns them into the DR's retail sale.
     """
-    retail = {}
+    touched = {}
     known = {c['key'] for c in entry_columns()}
     for dr_id, cols in values.items():
         dr = User.objects.get(pk=int(dr_id), groups__name=settings.ROLE_DR)
@@ -294,9 +292,67 @@ def save_issuance(day, values, user):
                 row.returned_m = q3(sides['returned'] or 0)
             row.updated_by = user
             row.save()
-            retail.setdefault(str(dr.id), {ActualSale.BUCKET_RETAIL: {}})
-            retail[str(dr.id)][ActualSale.BUCKET_RETAIL][key] = str(row.sale_m)
-    return save_day(day, retail, user)
+            touched.setdefault(str(dr.id), set()).add(key)
+    return touched
+
+
+@transaction.atomic
+def save_entry(day, user, issuance=None, values=None):
+    """
+    Save a day's issuance / return and retail / scattered cells together, so
+    a change to both never trips over the order they are saved in. Each DR's
+    retail sale (issuance minus scattered) and its stock and revenue follow.
+    """
+    touched = save_issuance_rows(day, issuance or {}, user)
+    summary = {'rows_changed': 0, 'drs_updated': 0}
+    if values:
+        summary = save_day(day, values, user)
+        for dr_id, buckets in values.items():
+            if ActualSale.BUCKET_SCATTERED in buckets:
+                touched[str(dr_id)] = None
+    synced = sync_retail_from_issuance(day, touched, user)
+    return {'rows_changed': summary['rows_changed'] + synced['rows_changed'],
+            'drs_updated': len({*map(str, values or {}), *touched})}
+
+
+def save_issuance(day, values, user):
+    """The ISSUANCE / RETURN sheet on its own (kept for scripts)."""
+    return save_entry(day, user, issuance=values)
+
+
+def sync_retail_from_issuance(day, dr_columns, user):
+    """
+    A DR's retail sale for a column with an issuance row is issued - returned
+    - scattered: what they sold as scattered wholesale came out of the same
+    issuance (Hamza, 16 Dec 2026: "whatever comes in Scattered will be
+    subtracted from Retail"), so it must not leave the godown twice.
+    ``dr_columns`` is {dr_id: columns to refresh, or None for all of them}.
+    """
+    by_key = {**COLUMN_BY_KEY, **{c['key']: c for c in entry_columns()}}
+    grid = {}
+    for dr_id, keys in dr_columns.items():
+        issuance = DRIssuance.objects.filter(date=day, dr_id=int(dr_id))
+        if keys is not None:
+            issuance = issuance.filter(column__in=list(keys))
+        scattered = list(ActualSale.objects.filter(date=day, dr_id=int(dr_id), bucket=ActualSale.BUCKET_SCATTERED)
+                         .select_related('sku', 'dr'))
+        out = {}
+        for row in issuance:
+            column = by_key.get(row.column)
+            if column is None:
+                continue
+            sc = sum((s.quantity_m for s in scattered
+                      if column_matches(column, s.sku.bizom_name or s.sku.name, s.sku.category)), D0)
+            net = row.sale_m - sc
+            if net < 0:
+                name = scattered[0].dr.first_name if scattered else f'DR {dr_id}'
+                raise ValueError(
+                    f'{name}, {column["label"]}: scattered {sc.normalize():f} M is more than issued - returned '
+                    f'{row.sale_m.normalize():f} M.')
+            out[row.column] = str(net)
+        if out:
+            grid[str(dr_id)] = {ActualSale.BUCKET_RETAIL: out}
+    return save_day(day, grid, user) if grid else {'rows_changed': 0, 'drs_updated': 0}
 
 
 def save_dashboard(day, values, user):

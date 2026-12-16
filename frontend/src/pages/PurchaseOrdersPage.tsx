@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import api from '../api/client'
 import type { Paginated, PurchaseOrder, SKU, Warehouse } from '../types'
 import { formatMoney } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 const STATUS_COLORS: Record<string, string> = {
   DRAFT: 'bg-slate-200 text-slate-600',
@@ -126,6 +127,7 @@ export default function PurchaseOrdersPage() {
         <div className="card overflow-x-auto">
           <div className="flex items-center justify-between p-4 pb-0">
             <h2 className="font-medium">Purchase order history by SKU / brand</h2>
+            <ExcelButton filename="Purchase order history by SKU" className="btn-secondary no-print" />
             <button className="btn-secondary no-print" onClick={() => window.print()}>Print</button>
           </div>
           <table className="data-table">

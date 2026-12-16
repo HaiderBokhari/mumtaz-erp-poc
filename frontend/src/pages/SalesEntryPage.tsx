@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import api from '../api/client'
 import { formatMoney, formatNumber } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 type Bucket = 'RETAIL' | 'SCATTERED'
 type Mode = 'ISSUANCE' | Bucket | 'CLOSING'
@@ -194,24 +195,15 @@ export default function SalesEntryPage() {
     setMessage('')
     setError('')
     try {
-      let res: DayResponse | null = null
-      let rows = 0
-      const drs = new Set<string>()
-      if (Object.keys(issChanges).length) {
-        res = (await api.post<DayResponse>('actual-sales/day/', { date, issuance: issChanges })).data
-        rows += res.saved?.rows_changed ?? 0
-        Object.keys(issChanges).forEach((d) => drs.add(d))
-      }
-      if (Object.keys(dashChanges).length) {
-        res = (await api.post<DayResponse>('actual-sales/day/', { date, dashboard: dashChanges })).data
-        Object.keys(dashChanges).forEach((d) => drs.add(d))
-      }
-      if (Object.keys(changes).length) {
-        res = (await api.post<DayResponse>('actual-sales/day/', { date, values: changes })).data
-        rows += res.saved?.rows_changed ?? 0
-        Object.keys(changes).forEach((d) => drs.add(d))
-      }
-      if (res) apply(res)
+      // One request, so issuance and scattered are checked against each other together.
+      const body: Record<string, unknown> = { date }
+      if (Object.keys(issChanges).length) body.issuance = issChanges
+      if (Object.keys(changes).length) body.values = changes
+      if (Object.keys(dashChanges).length) body.dashboard = dashChanges
+      const res = (await api.post<DayResponse>('actual-sales/day/', body)).data
+      const rows = res.saved?.rows_changed ?? 0
+      const drs = new Set([...Object.keys(issChanges), ...Object.keys(changes), ...Object.keys(dashChanges)])
+      apply(res)
       setMessage(`Saved for ${drs.size} DR(s): ${rows} sale line(s) changed. Stock, the DR's account and commission are updated.`)
     } catch (err: any) {
       setError(err?.response?.data?.detail ?? 'Could not save.')
@@ -230,7 +222,10 @@ export default function SalesEntryPage() {
       for (const c of data.columns) {
         const sides = iss[dr.id]?.[c.key]
         const fromIssuance = sides && (num(sides.issued) || num(sides.returned) || num(issOriginal[dr.id]?.[c.key]?.issued))
-        const retail = fromIssuance ? num(sides.issued) - num(sides.returned) : num(grid[dr.id]?.RETAIL?.[c.key])
+        // Scattered wholesale comes out of the same issuance (Hamza, 16 Dec 2026).
+        const retail = fromIssuance
+          ? num(sides.issued) - num(sides.returned) - num(grid[dr.id]?.SCATTERED?.[c.key])
+          : num(grid[dr.id]?.RETAIL?.[c.key])
         for (const [bucket, m] of [['RETAIL', retail], ['SCATTERED', num(grid[dr.id]?.SCATTERED?.[c.key])]] as [Bucket, number][]) {
           if (!m) continue
           const ch = saleChannel(dr, bucket)
@@ -254,7 +249,10 @@ export default function SalesEntryPage() {
       for (const c of data.columns) {
         const sides = iss[dr.id]?.[c.key]
         const fromIssuance = sides && (num(sides.issued) || num(sides.returned) || num(issOriginal[dr.id]?.[c.key]?.issued))
-        const retail = fromIssuance ? num(sides.issued) - num(sides.returned) : num(grid[dr.id]?.RETAIL?.[c.key])
+        // Scattered wholesale comes out of the same issuance (Hamza, 16 Dec 2026).
+        const retail = fromIssuance
+          ? num(sides.issued) - num(sides.returned) - num(grid[dr.id]?.SCATTERED?.[c.key])
+          : num(grid[dr.id]?.RETAIL?.[c.key])
         rs += retail * num(data.prices[saleChannel(dr, 'RETAIL')]?.[c.key])
         rs += num(grid[dr.id]?.SCATTERED?.[c.key]) * num(data.prices[saleChannel(dr, 'SCATTERED')]?.[c.key])
       }
@@ -282,6 +280,7 @@ export default function SalesEntryPage() {
         </div>
         <div className="flex items-center gap-2 no-print">
           <input type="date" className="input w-auto" value={date} onChange={(e) => setDate(e.target.value)} />
+          <ExcelButton filename={`${MODE_LABELS[mode]} ${date}`} />
           <button className="btn-primary" disabled={!changeCount || saving} onClick={save}>
             {saving ? 'Saving...' : changeCount ? `Save ${changeCount} change${changeCount > 1 ? 's' : ''}` : 'Saved'}
           </button>
@@ -327,7 +326,7 @@ export default function SalesEntryPage() {
       ) : mode === 'ISSUANCE' ? (
         <IssuanceTable
           stock={stock}
-          data={data} cols={cols} iss={iss} original={issOriginal} price={price} onChange={setIssCell}
+          data={data} cols={cols} iss={iss} original={issOriginal} price={price} onChange={setIssCell} grid={grid}
           dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} colByChannel={colByChannel}
           onDash={(drId, slot, v) => setDash((d) => ({ ...d, [drId]: { ...(d[drId] ?? {}), [slot]: v } }))}
         />
@@ -344,8 +343,9 @@ export default function SalesEntryPage() {
         Cigarettes and every Velo SKU are on one sheet; scroll right for Velo. The rows at the top total each column by
         channel (DD, VDD, UWS = urban scattered, RWS = rural scattered). Under each DR&rsquo;s Sale row: type the BIZOM
         dashboard figure and any TTP, wholesale and incentive amounts; FBR = this sheet&rsquo;s amount &minus; BIZOM
-        dashboard &minus; TTP &minus; wholesale &minus; incentive. Issuance &amp; Return saves the sale as the DR&rsquo;s retail sale, so it also shows on the &ldquo;Sold in
-        retail&rdquo; tab. Channels: each DR&rsquo;s retail sale counts for their own channel (DD, VDD, Mandi device, Shop sale
+        dashboard &minus; TTP &minus; wholesale &minus; incentive. Issuance &amp; Return: what a DR sold as scattered wholesale came out of the same issuance, so
+        issued &minus; returned &minus; scattered is saved as their retail sale (it also shows on the &ldquo;Sold in
+        retail&rdquo; tab) and the Closing DSR counts the scattered part only once. Channels: each DR&rsquo;s retail sale counts for their own channel (DD, VDD, Mandi device, Shop sale
         device for RTFs); scattered wholesale by a DD DR is UWS and by a VDD DR is RWS. CbPMO includes the Q2 LEP pack. Changed cells are highlighted until saved.
       </p>
     </div>
@@ -455,8 +455,9 @@ function moveGridFocus(e: KeyboardEvent<HTMLInputElement>, di: number, ci: numbe
   }
 }
 
-function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash, stock }: {
+function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash, stock, grid }: {
   stock: Record<string, GodownCell> | null
+  grid: Grid
   data: DayResponse
   cols: Column[]
   iss: IssGrid
@@ -483,17 +484,31 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
     }
   }
   const sale = (drId: number, key: string) => num(iss[drId]?.[key]?.issued) - num(iss[drId]?.[key]?.returned)
-  const totals = { issued: 0, returned: 0, sale: 0, amount: 0 }
-  const colSale: Record<string, number> = {}
+  const scattered = (drId: number, key: string) => num(grid[drId]?.SCATTERED?.[key])
+  const totals = { issued: 0, returned: 0, sale: 0, scattered: 0, amount: 0 }
+  // Column totals of the issuance and return rows (Hamza, 16 Dec 2026: "Salesman Issue Total and Return Total").
+  const colTotal: Record<'issued' | 'returned' | 'sale' | 'scattered', Record<string, number>> = {
+    issued: {}, returned: {}, sale: {}, scattered: {},
+  }
+  const add = (k: keyof typeof colTotal, key: string, v: number) => { colTotal[k][key] = (colTotal[k][key] ?? 0) + v }
   for (const dr of data.drs) {
+    const hasIssuance = cols.some((c) => num(iss[dr.id]?.[c.key]?.issued) || num(iss[dr.id]?.[c.key]?.returned))
     for (const c of cols) {
-      totals.issued += num(iss[dr.id]?.[c.key]?.issued)
-      totals.returned += num(iss[dr.id]?.[c.key]?.returned)
-      const s = sale(dr.id, c.key)
-      colSale[c.key] = (colSale[c.key] ?? 0) + s
-      totals.sale += s
-      totals.amount += s * price(dr, 'RETAIL', c.key)
+      const issued = num(iss[dr.id]?.[c.key]?.issued)
+      const returned = num(iss[dr.id]?.[c.key]?.returned)
+      add('issued', c.key, issued)
+      add('returned', c.key, returned)
+      add('sale', c.key, issued - returned)
+      totals.issued += issued
+      totals.returned += returned
+      totals.sale += issued - returned
+      if (hasIssuance) {
+        const sc = scattered(dr.id, c.key)
+        add('scattered', c.key, sc)
+        totals.scattered += sc
+      }
     }
+    if (hasIssuance) totals.amount += dayAmount[dr.id] ?? 0
   }
   return (
     <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
@@ -520,7 +535,8 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
           {data.drs.map((dr, di) => {
             const rowTotal = (side: Side) => cols.reduce((s, c) => s + num(iss[dr.id]?.[c.key]?.[side]), 0)
             const saleTotal = cols.reduce((s, c) => s + sale(dr.id, c.key), 0)
-            const amount = cols.reduce((s, c) => s + sale(dr.id, c.key) * price(dr, 'RETAIL', c.key), 0)
+            const amount = dayAmount[dr.id] ?? 0
+            const scTotal = cols.reduce((s, c) => s + scattered(dr.id, c.key), 0)
             return (
               <Fragment key={dr.id}>
                 {SIDES.map((side, i) => (
@@ -559,7 +575,12 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
                   </tr>
                 ))}
                 <tr className="bg-slate-50">
-                  <td className="sticky left-0 z-10 bg-slate-50 text-right text-xs font-medium text-slate-700">Sale</td>
+                  <td className="sticky left-0 z-10 bg-slate-50 text-right text-xs font-medium text-slate-700">
+                    Sale
+                    {scTotal > 0 && (
+                      <div className="font-normal text-slate-500">incl. {formatNumber(scTotal.toFixed(2))} M scattered</div>
+                    )}
+                  </td>
                   {cols.map((c) => {
                     const s = sale(dr.id, c.key)
                     return (
@@ -588,15 +609,30 @@ function IssuanceTable({ data, cols, iss, original, price, onChange, dash, dashO
           })}
         </tbody>
         <tfoot>
-          <tr className="font-semibold bg-slate-100 border-t-2 border-slate-300">
-            <td className="py-2 px-3 sticky left-0 z-10 bg-slate-100 whitespace-nowrap">
-              Total sale
-              <div className="text-xs font-normal text-slate-500">
-                {formatNumber(totals.issued.toFixed(2))} issued &minus; {formatNumber(totals.returned.toFixed(2))} returned
-              </div>
-            </td>
+          {([['issued', 'Total issuance'], ['returned', 'Total return']] as const).map(([k, label], i) => (
+            <tr key={k} className={`bg-slate-50 font-medium ${i === 0 ? 'border-t-2 border-slate-300' : ''}`}>
+              <td className="py-1.5 px-3 sticky left-0 z-10 bg-slate-50 whitespace-nowrap">{label}</td>
+              {cols.map((c) => (
+                <td key={c.key} className="text-right px-3">{colTotal[k][c.key] ? formatNumber(colTotal[k][c.key].toFixed(2)) : ''}</td>
+              ))}
+              <td className="text-right px-3">{formatNumber(totals[k].toFixed(2))}</td>
+              <td colSpan={6} />
+            </tr>
+          ))}
+          {totals.scattered > 0 && (
+            <tr className="bg-slate-50 text-slate-600">
+              <td className="py-1.5 px-3 sticky left-0 z-10 bg-slate-50 whitespace-nowrap">of which scattered W/S</td>
+              {cols.map((c) => (
+                <td key={c.key} className="text-right px-3">{colTotal.scattered[c.key] ? formatNumber(colTotal.scattered[c.key].toFixed(2)) : ''}</td>
+              ))}
+              <td className="text-right px-3">{formatNumber(totals.scattered.toFixed(2))}</td>
+              <td colSpan={6} />
+            </tr>
+          )}
+          <tr className="font-semibold bg-slate-100">
+            <td className="py-2 px-3 sticky left-0 z-10 bg-slate-100 whitespace-nowrap">Total sale</td>
             {cols.map((c) => (
-              <td key={c.key} className="text-right px-3">{formatNumber((colSale[c.key] ?? 0).toFixed(2))}</td>
+              <td key={c.key} className="text-right px-3">{formatNumber((colTotal.sale[c.key] ?? 0).toFixed(2))}</td>
             ))}
             <td className="text-right px-3">{formatNumber(totals.sale.toFixed(2))}</td>
             <td className="text-right px-3">{formatMoney(totals.amount)}</td>

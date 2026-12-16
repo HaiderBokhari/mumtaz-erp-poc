@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import api from '../api/client'
+import ExcelButton from '../components/ExcelButton'
 
 interface Column { key: string; label: string; section: string; group: string }
 interface Kind { key: string; label: string; sign: number; reason: boolean }
@@ -192,6 +193,7 @@ export default function GodownSheetPage() {
         </div>
         <div className="flex items-center gap-2 no-print">
           <input type="date" className="input w-auto" value={date} onChange={(e) => setDate(e.target.value)} />
+          <ExcelButton filename="Godown Sheet" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
           <button className="btn-primary" disabled={!changeCount || saving} onClick={save}>
             {saving ? 'Saving...' : changeCount ? `Save ${changeCount} change${changeCount > 1 ? 's' : ''}` : 'Saved'}

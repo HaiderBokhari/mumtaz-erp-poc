@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import api from '../api/client'
 import type { DRSettlement, Paginated, PayoutRow, Warehouse } from '../types'
 import { formatMoney } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 const DENOMINATIONS = [5000, 1000, 500, 100, 50, 20, 10] as const
 type NoteKey = `notes_${(typeof DENOMINATIONS)[number]}`
@@ -109,6 +110,7 @@ export default function SettlementsPage() {
         </div>
         <div className="flex gap-2 no-print">
           <input type="date" className="input w-auto" value={date} onChange={(e) => setDate(e.target.value)} />
+          <ExcelButton filename="DR Cash Settlement" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
           <button className="btn-primary" onClick={() => { setShowForm((s) => !s); setForm({ ...EMPTY_FORM, date }) }}>
             {showForm ? 'Cancel' : 'New slip'}

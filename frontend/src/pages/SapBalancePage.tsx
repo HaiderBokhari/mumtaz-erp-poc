@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import api from '../api/client'
+import ExcelButton from '../components/ExcelButton'
 
 interface Row { date: string; online: string; other: string; invoice: string; balance: string; seeded: boolean }
 interface Payment { id: number; date: string; amount: string; reference: string; bank: string; note: string; by: string }
@@ -124,6 +125,7 @@ export default function SapBalancePage() {
         <div className="flex items-center gap-2 no-print">
           <input type="month" className="input w-auto" value={month} max={thisMonth()}
             onChange={(e) => e.target.value && setMonth(e.target.value)} />
+          <ExcelButton filename="SAP Account (PTC)" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
       </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import api from '../api/client'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
+import ExcelButton from '../components/ExcelButton'
 
 type Num = number | string
 interface Row {
@@ -130,6 +131,7 @@ export default function ScorecardPage() {
             <input type="date" className="input w-auto py-1" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
           {date && <button className="text-xs text-brand-600" onClick={() => setDate('')}>latest</button>}
+          <ExcelButton filename="Scorecard" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
       </div>

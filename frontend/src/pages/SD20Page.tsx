@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import api from '../api/client'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
+import ExcelButton from '../components/ExcelButton'
 
 type Num = string | number
 type Book = 'actual' | 'company'
@@ -97,6 +98,7 @@ export default function SD20Page() {
             ))}
           </select>
           {data && data.months.length > 0 && <MonthPicker months={data.months} value={month} onChange={setMonth} />}
+          <ExcelButton filename="SD-20 Sales Register" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
       </div>

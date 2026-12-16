@@ -3,6 +3,7 @@ import api from '../api/client'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
 import type { ComparisonRow } from '../types'
 import { formatM, formatMoney } from '../utils/format'
+import ExcelButton from '../components/ExcelButton'
 
 type Group = 'dr' | 'fso' | 'channel' | 'brand' | 'sku' | 'day' | 'madam'
 
@@ -91,6 +92,7 @@ export default function CompanyVsActualPage() {
         </div>
         <div className="flex gap-2 no-print">
           {months.length > 0 && <MonthPicker months={months} value={month} onChange={setMonth} />}
+          <ExcelButton filename="Company vs Actual" className="btn-secondary" />
           <button className="btn-secondary" onClick={() => window.print()}>Print</button>
         </div>
       </div>
