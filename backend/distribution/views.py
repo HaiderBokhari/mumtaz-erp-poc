@@ -85,6 +85,33 @@ class ActualSaleViewSet(viewsets.ReadOnlyModelViewSet):
         return Response(day_grid(day))
 
 
+    @action(detail=False, methods=['get', 'post'])
+    def wholesale(self, request):
+        """Mandi wholesale sheet: GET ?date= (daily entry) or ?month= (totals); POST {date, rows}."""
+        import datetime
+
+        from .wholesale import day_sheet, month_sheet, save_day as save_wholesale
+
+        if request.method == 'GET' and request.query_params.get('month'):
+            month = request.query_params['month']
+            try:
+                datetime.date.fromisoformat(f'{month}-01')
+            except ValueError:
+                return Response({'detail': 'month must be YYYY-MM'}, status=400)
+            return Response(month_sheet(month))
+        raw = request.data.get('date') if request.method == 'POST' else request.query_params.get('date')
+        try:
+            day = datetime.date.fromisoformat(raw or timezone.localdate().isoformat())
+        except ValueError:
+            return Response({'detail': 'date must be YYYY-MM-DD'}, status=400)
+        if request.method == 'POST':
+            try:
+                summary = save_wholesale(day, request.data.get('rows') or {}, request.user)
+            except (KeyError, ValueError, ArithmeticError, Shop.DoesNotExist) as exc:
+                return Response({'detail': f'Could not save: {exc}'}, status=400)
+            return Response({**day_sheet(day), 'saved': summary})
+        return Response(day_sheet(day))
+
 class DRSettlementViewSet(viewsets.ModelViewSet):
     """
     DR end-of-day cash settlement, laid out like the distributor's paper

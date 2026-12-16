@@ -6,6 +6,7 @@ const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: '📊' },
   { to: '/company-vs-actual', label: 'Company vs Actual', icon: '⚖️' },
   { to: '/sales-entry', label: 'Daily Sales Entry', icon: '✍️' },
+  { to: '/wholesale', label: 'Mandi Wholesale', icon: '🏷️' },
   { to: '/settlements', label: 'DR Cash Settlement', icon: '💵' },
   { to: '/dr-payout', label: 'DR Salary & Commission', icon: '🧮' },
   { to: '/sd20', label: 'SD-20 Sales Register', icon: '📒' },

@@ -433,6 +433,34 @@ class DRIssuance(models.Model):
         return self.issued_m - self.returned_m
 
 
+class WholesaleSale(models.Model):
+    """
+    The mandi wholesale sheet (Awais, 16 Dec 2026): per wholesale outlet,
+    day and sheet column, the actual sale in M and the rate (Rs per M) the
+    stock was given at. Next to BIZOM's invoiced quantity and its wholesale
+    price list it gives the wholesale amount and the cut (wholesale amount
+    less what the outlet was charged). A record only: no stock or ledger
+    posting (see distribution.wholesale).
+    """
+
+    date = models.DateField(db_index=True)
+    shop = models.ForeignKey(Shop, on_delete=models.PROTECT, related_name='wholesale_sales')
+    column = models.CharField(max_length=10, help_text='Sheet column key, see actual_entry.SHEET_COLUMNS.')
+    quantity_m = models.DecimalField(max_digits=12, decimal_places=3, default=0)
+    given_rate = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True,
+                                     help_text='Rs per M the outlet was charged; empty if not entered.')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'shop', 'column']
+        ordering = ['-date', 'shop', 'column']
+
+    def __str__(self):
+        return f'{self.date} {self.shop} {self.column}: {self.quantity_m} @ {self.given_rate}'
+
+
 class DRDashboardFigure(models.Model):
     """
     The day's sale value for a DR as BIZOM's dashboard shows it, typed in by
