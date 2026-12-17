@@ -383,3 +383,36 @@ class GodownCount(models.Model):
 
     class Meta:
         unique_together = ['date', 'warehouse', 'sku']
+
+
+class DSRCorrection(models.Model):
+    """
+    Hamza's corrections on the Closing DSR (17 Dec 2026). The Closing DSR is the
+    file given to PTC and must match BIZOM exactly, but salesmen sometimes enter
+    a sale under the wrong SKU (e.g. BF 10 as PM 10, same rate), and Music
+    Edition packs are counted under their normal flavour in the Sale File while
+    PTC wants them separately. A correction is the change (signed, in M) to one
+    Closing DSR figure for a day; it carries into the DSR's running balance only.
+    It does not touch the Sale File, stock or accounts.
+
+    column: a Sale File column key (e.g. 'JP', 'V630') or a Music Edition column
+    'ME<sku id>' (that flavour's Music Edition pack). row: OPENING, RECEIVED or a
+    sale channel (DD, VDD, WS, MANDI, VWS, SHOP).
+    """
+    ROWS = ['OPENING', 'RECEIVED', 'DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
+    SALE_ROWS = ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
+
+    date = models.DateField(db_index=True)
+    column = models.CharField(max_length=12)
+    row = models.CharField(max_length=10)
+    quantity_m = models.DecimalField(max_digits=14, decimal_places=3)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'column', 'row']
+        ordering = ['date', 'column', 'row']
+
+    def __str__(self):
+        return f'{self.date} {self.column} {self.row} {self.quantity_m:+}'

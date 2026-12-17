@@ -2,7 +2,7 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    GodownSheetView, SafetyStockLevelViewSet, StockAdjustmentViewSet, StockLedgerEntryViewSet,
+    DSRCorrectionView, GodownSheetView, SafetyStockLevelViewSet, StockAdjustmentViewSet, StockLedgerEntryViewSet,
     StockLevelViewSet, StockTransferViewSet, WarehouseViewSet,
 )
 
@@ -14,4 +14,5 @@ router.register('stock-transfers', StockTransferViewSet, basename='stock-transfe
 router.register('stock-adjustments', StockAdjustmentViewSet, basename='stock-adjustment')
 router.register('safety-stock-levels', SafetyStockLevelViewSet, basename='safety-stock-level')
 
-urlpatterns = [path('godown-sheet/', GodownSheetView.as_view(), name='godown-sheet')] + router.urls
+urlpatterns = [path('godown-sheet/', GodownSheetView.as_view(), name='godown-sheet'),
+               path('godown-sheet/dsr-corrections/', DSRCorrectionView.as_view(), name='dsr-corrections')] + router.urls

@@ -34,7 +34,7 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry, Party
 
-from .models import GodownCount, GodownMovement, StockLedgerEntry, Warehouse
+from .models import DSRCorrection, GodownCount, GodownMovement, StockLedgerEntry, Warehouse
 
 D0 = Decimal('0')
 M = GodownMovement
@@ -80,6 +80,33 @@ def _columns():
                 sku_col[sku.id] = c['key']
                 col_sku.setdefault(c['key'], sku)
     return columns, sku_col, col_sku
+
+
+def dsr_columns(columns):
+    """
+    Closing DSR columns: the Sale File's, plus a Music Edition column after each Velo
+    flavour that has a BIZOM Music Edition pack (Hamza, 17 Dec 2026: merged in the Sale
+    File because the rate is the same, but PTC wants them separate in the DSR).
+    """
+    from catalog.models import SKU
+
+    music = {}
+    for sku in SKU.objects.exclude(bizom_aliases=''):
+        names = [n.strip() for n in sku.bizom_aliases.splitlines() if 'music' in n.lower()]
+        if names:
+            music[f'V{sku.id}'] = (sku.id, names[0])
+    out = []
+    for c in columns:
+        out.append({x: c[x] for x in ('key', 'label', 'section', 'group')})
+        if c['key'] in music:
+            sku_id, name = music[c['key']]
+            out.append({'key': f'ME{sku_id}', 'label': f"{c['label']} Music", 'section': c['section'],
+                        'group': c['group'], 'base': c['key'], 'bizom_name': name})
+    return out
+
+
+def _dsr_sign(row):
+    return -1 if row in DSRCorrection.SALE_ROWS else 1
 
 
 def packs_per_m(column, sku):
@@ -167,6 +194,10 @@ def day_sheet(day):
     _mandi_pending(day, sku_col, rows)
     _dsr_opening(day, sku_col, wh_ids, rows)
 
+    dsr_cols = dsr_columns(columns)
+    corrections = defaultdict(dict)
+    for corr in DSRCorrection.objects.filter(date=day):
+        corrections[corr.column][corr.row] = str(corr.quantity_m)
     counts = {sku_col[c.sku_id]: c.counted for c in GodownCount.objects.filter(date=day, sku_id__in=list(sku_col))}
     out = {}
     for c in columns:
@@ -188,12 +219,19 @@ def day_sheet(day):
             cell.update({'count': str(counts[k]), 'difference': str(diff), 'unexplained': str(diff - reasons)})
         cell['channels'] = {ch: str(v[k]) for ch, v in channel_sales.items() if v[k]}
         cell['packs_per_m'] = str(packs_per_m(c, col_sku.get(k)))
+        cell['dsr_corrections'] = corrections.get(k, {})
         out[k] = cell
+    for mc in dsr_cols:
+        if 'base' in mc:   # Music Edition: a DSR-only column
+            out[mc['key']] = {'dsr_opening': str(rows['dsr_opening'][mc['key']]),
+                              'packs_per_m': out[mc['base']]['packs_per_m'],
+                              'dsr_corrections': corrections.get(mc['key'], {})}
     return {
         'date': day.isoformat(),
         'warehouse': hq.name if hq else '',
         'columns': [{x: c[x] for x in ('key', 'label', 'section', 'group')} for c in columns],
         'cells': out,
+        'dsr_columns': dsr_cols,
         'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT[k][0], 'reason': k in REASON_KINDS}
                   for k, lbl in M.KIND_CHOICES],
     }
@@ -232,6 +270,9 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
     for r in (ActualSale.objects.filter(date__lt=day, sku_id__in=skus)
               .values('sku_id').annotate(q=Sum('quantity_m'))):
         out[sku_col[r['sku_id']]] -= r['q']
+    # Hamza's corrections on earlier days' Closing DSR (DSR only, 17 Dec 2026).
+    for r in DSRCorrection.objects.filter(date__lt=day).values('column', 'row').annotate(q=Sum('quantity_m')):
+        out[r['column']] += _dsr_sign(r['row']) * r['q']
 
 
 def _mandi_pending(day, sku_col, rows):
@@ -344,3 +385,28 @@ def save_day(day, values, counts, user, notes=None):
             GodownCount.objects.update_or_create(date=day, warehouse=hq, sku=sku,
                                                  defaults={'counted': _q3(raw), 'updated_by': user})
     return {'rows_changed': changed}
+
+
+@transaction.atomic
+def save_dsr_corrections(day, values, user):
+    """
+    values: {column: {row: change in M}} for the day, the change against the Sale File /
+    running book figure (0 or blank removes it). Closing DSR only: no stock or accounts.
+    """
+    columns, _, _ = _columns()
+    keys = {c['key'] for c in dsr_columns(columns)}
+    changed = 0
+    for col, rows in (values or {}).items():
+        if col not in keys:
+            raise ValueError(f'unknown column {col}')
+        for row, raw in (rows or {}).items():
+            if row not in DSRCorrection.ROWS:
+                raise ValueError(f'unknown row {row}')
+            qty = _q3(Decimal(str(raw or '0').replace(',', '') or '0'))
+            if qty == 0:
+                changed += DSRCorrection.objects.filter(date=day, column=col, row=row).delete()[0]
+            else:
+                DSRCorrection.objects.update_or_create(date=day, column=col, row=row,
+                                                       defaults={'quantity_m': qty, 'updated_by': user})
+                changed += 1
+    return {'corrections': changed}

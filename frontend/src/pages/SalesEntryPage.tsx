@@ -752,41 +752,73 @@ function StockOutersRow({ cols, cells, trail }: { cols: Column[]; cells: Record<
 /**
  * BIZOM closing DSR for the day (team request 11 Dec 2026), in the rows of the
  * distributor's "Closing DSR" sheet, from saved sales and the godown sheet.
+ * Hamza (17 Dec 2026): it is the file given to PTC and must match BIZOM, so he can
+ * correct figures here (a salesman's BF 10 entered as PM 10), and Music Edition packs
+ * get their own columns (merged in the Sale File, same rate). Corrections change the
+ * DSR only, and carry into its next-day opening; not the Sale File, stock or accounts.
  */
+type DsrColumn = Column & { base?: string; bizom_name?: string }
+type DsrCell = Record<string, string> & { dsr_corrections?: Record<string, string> }
+const DSR_SALE_ROWS = ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
+
 function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
   date: string; cols: Column[]; refreshKey: string; colByChannel: Record<string, Record<string, number>>; unsaved: number
 }) {
-  const [cells, setCells] = useState<Record<string, GodownCell> | null>(null)
+  const [cells, setCells] = useState<Record<string, DsrCell> | null>(null)
+  const [dsrCols, setDsrCols] = useState<DsrColumn[] | null>(null)
   const [error, setError] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({})
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState('')
+  const apply = (data: { cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[] }) => {
+    setCells(data.cells)
+    setDsrCols(data.dsr_columns ?? null)
+  }
   useEffect(() => {
-    setError('')
-    api.get<{ cells: Record<string, GodownCell> }>('godown-sheet/', { params: { date } })
-      .then((res) => setCells(res.data.cells))
+    setError(''); setMessage(''); setEditing(false); setDrafts({})
+    api.get<{ cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[] }>('godown-sheet/', { params: { date } })
+      .then((res) => apply(res.data))
       .catch(() => setError('Could not load the closing figures.'))
   }, [date, refreshKey])
   if (error) return <div className="text-red-600 text-sm">{error}</div>
   if (!cells) return <div className="text-slate-500 text-sm">Loading...</div>
+  const allCols: DsrColumn[] = dsrCols ?? cols
+  const musicOf: Record<string, string[]> = {}
+  for (const c of allCols) if (c.base) (musicOf[c.base] ??= []).push(c.key)
   // Channel-wise sale exactly as the Sale File shows it, including entries not saved yet (Hamza, 12 Dec 2026).
   const ch = (c: string, k: string) => colByChannel[k]?.[c] ?? 0
   const v = (c: string, k: string) => num(cells[c]?.[k])
-  const totalSale = (c: string) => ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP'].reduce((s, k) => s + ch(c, k), 0)
-  const section = Object.fromEntries(cols.map((c) => [c.key, c.section]))
+  const received = (c: string) => v(c, 'PTC_RECEIVED') + v(c, 'po_received')
+  // Figure before corrections, for each correctable row.
+  const baseOf = (c: string, row: string) => (row === 'OPENING' ? v(c, 'dsr_opening') : row === 'RECEIVED' ? received(c) : ch(c, row))
+  const saved = (c: string, row: string) => num(cells[c]?.dsr_corrections?.[row])
+  const delta = (c: string, row: string) => {
+    const d = drafts[c]?.[row]
+    return editing && d !== undefined ? (d.trim() === '' ? 0 : Number(d) - baseOf(c, row)) : saved(c, row)
+  }
+  const fig = (c: string, row: string) => baseOf(c, row) + delta(c, row)
+  const totalSale = (c: string) => DSR_SALE_ROWS.reduce((s, k) => s + fig(c, k), 0)
+  const section = Object.fromEntries(allCols.map((c) => [c.key, c.section]))
   const toPacks = (c: string, m: number) => m * Number(cells[c]?.packs_per_m || (section[c] === 'FMC' ? 5 : 10))
   // Hamza's own running book (12 Dec 2026): opening = yesterday's DSR closing; + PTC receiving and the
   // godown-sheet lines below; − channel-wise sale from the sale file; closing is then matched with the godown.
-  const received = (c: string) => v(c, 'PTC_RECEIVED') + v(c, 'po_received')
   const transfer = (c: string) => v(c, 'DEPOT_IN') + v(c, 'DEPOT_OUT') + v(c, 'other_transfers')
-  const dsrClosing = (c: string) => v(c, 'dsr_opening') + received(c) + transfer(c) + v(c, 'FREE_STOCK')
+  const dsrClosing = (c: string) => fig(c, 'OPENING') + fig(c, 'RECEIVED') + transfer(c) + v(c, 'FREE_STOCK')
     + v(c, 'DND') + v(c, 'MISSING_CBC') - totalSale(c)
-  const rows: { label: string; get?: (c: string) => number; strong?: boolean; pending?: boolean; outers?: boolean; tone?: 'diff' }[] = [
-    { label: 'Opening balance', get: (c) => v(c, 'dsr_opening'), strong: true },
-    { label: 'Received (PTC)', get: received },
-    { label: 'DD sale total', get: (c) => ch(c, 'DD') },
-    { label: 'VDD sale total', get: (c) => ch(c, 'VDD') },
-    { label: 'DD W/S total (urban scattered)', get: (c) => ch(c, 'WS') },
-    { label: 'Mandi', get: (c) => ch(c, 'MANDI') },
-    { label: 'VDD W/S total (rural scattered)', get: (c) => ch(c, 'VWS') },
-    { label: 'Shop sale', get: (c) => ch(c, 'SHOP') },
+  // The godown keeps Music Edition inside the normal flavour, so compare the two together.
+  const isMusic = (c: string) => allCols.some((x) => x.key === c && x.base)
+  const difference = (c: string) => (isMusic(c) ? NaN
+    : dsrClosing(c) + (musicOf[c] ?? []).reduce((s, m) => s + dsrClosing(m), 0) - v(c, 'closing'))
+  const rows: { label: string; get?: (c: string) => number; edit?: string; strong?: boolean; outers?: boolean; tone?: 'diff' }[] = [
+    { label: 'Opening balance', get: (c) => fig(c, 'OPENING'), edit: 'OPENING', strong: true },
+    { label: 'Received (PTC)', get: (c) => fig(c, 'RECEIVED'), edit: 'RECEIVED' },
+    { label: 'DD sale total', get: (c) => fig(c, 'DD'), edit: 'DD' },
+    { label: 'VDD sale total', get: (c) => fig(c, 'VDD'), edit: 'VDD' },
+    { label: 'DD W/S total (urban scattered)', get: (c) => fig(c, 'WS'), edit: 'WS' },
+    { label: 'Mandi', get: (c) => fig(c, 'MANDI'), edit: 'MANDI' },
+    { label: 'VDD W/S total (rural scattered)', get: (c) => fig(c, 'VWS'), edit: 'VWS' },
+    { label: 'Shop sale', get: (c) => fig(c, 'SHOP'), edit: 'SHOP' },
     { label: 'Transfer', get: transfer },
     { label: 'Total sale', get: totalSale, strong: true },
     { label: 'Free stock', get: (c) => v(c, 'FREE_STOCK') },
@@ -794,56 +826,136 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
     { label: 'Short outer (missing from CBC)', get: (c) => Math.abs(v(c, 'MISSING_CBC')) },
     { label: 'Closing balance', get: dsrClosing, strong: true },
     { label: 'Closing balance in outers', get: (c) => toPacks(c, dsrClosing(c)), strong: true, outers: true },
-    { label: "Godown closing (Akhtar bhai's sheet)", get: (c) => v(c, 'closing') },
-    { label: 'Difference (DSR − godown)', get: (c) => dsrClosing(c) - v(c, 'closing'), tone: 'diff' },
+    { label: "Godown closing (Akhtar bhai's sheet)", get: (c) => (isMusic(c) ? NaN : v(c, 'closing')) },
+    { label: 'Difference (DSR − godown)', get: difference, tone: 'diff' },
   ]
   const fmt = (n: number) => (Number.isNaN(n) || Math.abs(n) < 0.0005 ? '' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
+  const sum = (xs: number[]) => xs.reduce((s, x) => s + (Number.isNaN(x) ? 0 : x), 0)
   // Cigarettes and Velo as separate tables (Kamran, 11 Dec 2026).
   const sections = [
-    { key: 'FMC', title: 'Cigarettes (FMC)', cols: cols.filter((c) => c.section === 'FMC') },
-    { key: 'NC', title: 'Velo (NC)', cols: cols.filter((c) => c.section === 'NC') },
+    { key: 'FMC', title: 'Cigarettes (FMC)', cols: allCols.filter((c) => c.section === 'FMC') },
+    { key: 'NC', title: 'Velo (NC)', cols: allCols.filter((c) => c.section === 'NC') },
   ]
+  // Moving a sale between SKUs nets to zero; anything else changes the day's total against the Sale File.
+  const net = (secCols: DsrColumn[], keys: string[]) => sum(secCols.flatMap((c) => keys.map((k) => delta(c.key, k))))
+  const changes: Record<string, Record<string, string>> = {}
+  for (const [c, byRow] of Object.entries(drafts)) {
+    for (const [row, d] of Object.entries(byRow)) {
+      const nd = d.trim() === '' ? 0 : Number(d) - baseOf(c, row)
+      if (Number.isNaN(nd)) continue
+      if (Math.abs(nd - saved(c, row)) >= 0.0005) (changes[c] ??= {})[row] = nd.toFixed(3)
+    }
+  }
+  const changeCount = Object.values(changes).reduce((n, r) => n + Object.keys(r).length, 0)
+  const corrected = allCols.reduce((n, c) => n + Object.keys(cells[c.key]?.dsr_corrections ?? {}).length, 0)
+
+  async function save() {
+    setSaving(true); setMessage(''); setError('')
+    try {
+      const res = await api.post('godown-sheet/dsr-corrections/', { date, values: changes })
+      apply(res.data)
+      setDrafts({}); setEditing(false)
+      setMessage(`Saved ${changeCount} correction${changeCount > 1 ? 's' : ''}.`)
+    } catch (err: any) {
+      setError(err?.response?.data?.detail ?? 'Could not save the corrections.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const setDraft = (c: string, row: string, val: string) => setDrafts((d) => ({ ...d, [c]: { ...(d[c] ?? {}), [row]: val } }))
+
   return (
     <div className="space-y-4">
       {unsaved > 0 && (
         <div className="rounded-lg bg-amber-50 text-amber-800 text-sm px-3 py-2">
           {unsaved} change{unsaved > 1 ? 's' : ''} not saved yet: the sale rows include them, but the godown closing and
-          tomorrow&rsquo;s opening will only count them once you press Save.
+          tomorrow&rsquo;s opening will only count them once you press Save. Save them before correcting the DSR.
         </div>
       )}
-      {sections.map((sec) => (
-      <div key={sec.key} className="card overflow-auto max-h-[calc(100vh-14rem)]">
+      <div className="flex flex-wrap items-center gap-2 no-print">
+        {!editing ? (
+          <button className="btn-secondary" disabled={unsaved > 0} onClick={() => { setEditing(true); setMessage('') }}>
+            Edit Closing DSR
+          </button>
+        ) : (
+          <>
+            <button className="btn-primary" disabled={!changeCount || saving} onClick={save}>
+              {saving ? 'Saving...' : changeCount ? `Save ${changeCount} correction${changeCount > 1 ? 's' : ''}` : 'No changes'}
+            </button>
+            <button className="btn-secondary" onClick={() => { setEditing(false); setDrafts({}) }}>Cancel</button>
+            <span className="text-xs text-slate-500">Type the correct figure; the Sale File figure stays as it is.</span>
+          </>
+        )}
+        {corrected > 0 && !editing && <span className="text-xs text-amber-800">{corrected} figure{corrected > 1 ? 's' : ''} corrected on this day (shaded).</span>}
+        {message && <span className="text-sm text-emerald-700">{message}</span>}
+      </div>
+      {sections.map((sec) => {
+        const saleNet = net(sec.cols, DSR_SALE_ROWS)
+        const otherNet = net(sec.cols, ['OPENING', 'RECEIVED'])
+        return (
+      <div key={sec.key} className="space-y-1">
+      {(Math.abs(saleNet) >= 0.0005 || Math.abs(otherNet) >= 0.0005) && (
+        <div className="rounded-lg bg-amber-50 text-amber-800 text-xs px-3 py-1.5">
+          {sec.title}: corrections {Math.abs(saleNet) >= 0.0005 && <>change the total sale by {fmt(saleNet)} M</>}
+          {Math.abs(saleNet) >= 0.0005 && Math.abs(otherNet) >= 0.0005 && ' and '}
+          {Math.abs(otherNet) >= 0.0005 && <>change opening / received by {fmt(otherNet)} M</>}. Moving a figure from one SKU to
+          another should add up to zero.
+        </div>
+      )}
+      <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
         <table className="data-table text-sm">
           <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
             <GroupHeader cols={sec.cols} lead={1} trail={1} />
             <tr>
               <th className="sticky left-0 z-30 bg-white">{sec.title} · {date}</th>
-              {sec.cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
+              {sec.cols.map((c) => <th key={c.key} className={`text-right ${c.base ? 'bg-violet-50' : ''}`}>{c.label}</th>)}
               <th className="text-right">Total</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => (r.outers && sec.key === 'NC' ? { ...r, label: 'Closing balance in blisters' } : r)).map((r) => {
-              const total = r.get ? sec.cols.reduce((s, c) => s + (r.get!(c.key) || 0), 0) : 0
+              const total = r.get ? sum(sec.cols.map((c) => r.get!(c.key) || 0)) : 0
               return (
-                <tr key={r.label} className={r.strong ? 'bg-slate-50 font-semibold' : r.pending ? 'text-slate-400'
+                <tr key={r.label} className={r.strong ? 'bg-slate-50 font-semibold'
                   : r.tone === 'diff' && Math.abs(total) >= 0.0005 ? 'text-red-600 font-medium' : ''}>
                   <td className={`sticky left-0 z-10 whitespace-nowrap ${r.strong ? 'bg-slate-50' : 'bg-white'}`}>{r.label}</td>
-                  {sec.cols.map((c) => <td key={c.key} className="text-right">{r.get ? fmt(r.get(c.key)) : ''}</td>)}
-                  <td className="text-right font-medium">{r.pending ? <span className="text-xs">waiting for details</span> : fmt(total)}</td>
+                  {sec.cols.map((c) => {
+                    const d = r.edit ? delta(c.key, r.edit) : 0
+                    const shade = r.edit && Math.abs(d) >= 0.0005 ? 'bg-amber-100' : c.base ? 'bg-violet-50/50' : ''
+                    const title = r.edit && Math.abs(d) >= 0.0005 ? `Before correction: ${fmt(baseOf(c.key, r.edit)) || '0'} (${d > 0 ? '+' : ''}${fmt(d)})` : undefined
+                    return (
+                      <td key={c.key} className={`text-right ${shade}`} title={title}>
+                        {editing && r.edit ? (
+                          <input type="number" step="0.01" inputMode="decimal"
+                            className="w-20 rounded border border-slate-200 px-1 py-0.5 text-right text-sm"
+                            value={drafts[c.key]?.[r.edit] ?? (Math.abs(fig(c.key, r.edit)) < 0.0005 ? '' : String(Number(fig(c.key, r.edit).toFixed(3))))}
+                            placeholder="0"
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => setDraft(c.key, r.edit!, e.target.value)} />
+                        ) : (r.get ? fmt(r.get(c.key)) : '')}
+                      </td>
+                    )
+                  })}
+                  <td className="text-right font-medium">{fmt(total)}</td>
                 </tr>
               )
             })}
           </tbody>
         </table>
       </div>
-      ))}
+      </div>
+        )
+      })}
       <p className="text-xs text-slate-500">
         Hamza&rsquo;s running book: opening is yesterday&rsquo;s DSR closing; add PTC receiving, transfers and free stock
         from the Godown Sheet, less D&amp;D, short outers and the channel-wise sale from the sale file (the same totals as
         the sale file) to get the closing. The last two rows match it with the godown closing on Akhtar bhai&rsquo;s sheet; a
         difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
-        (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). 
+        (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). <b>Edit Closing DSR</b> corrects figures for the file given to
+        PTC (e.g. a BF 10 sale entered as PM 10), and moves Music Edition packs (purple columns) out of their normal flavour;
+        corrected figures are shaded, with the figure before correction on hover. Corrections change only this DSR and its
+        next-day opening, not the Sale File, stock or accounts. The godown difference counts each flavour together with its
+        Music Edition.
       </p>
     </div>
   )

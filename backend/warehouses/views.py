@@ -144,3 +144,26 @@ class GodownSheetView(APIView):
         except (ValueError, ArithmeticError) as exc:
             return Response({'detail': f'Could not save: {exc}'}, status=400)
         return Response({**day_sheet(day), 'saved': summary})
+
+
+class DSRCorrectionPermission(BasePermission):
+    """Correcting the Closing DSR needs the right to change sales entries (Hamza / KPO)."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        return bool(user and user.is_authenticated and (user.is_superuser or user.has_perm('distribution.change_actualsale')))
+
+
+class DSRCorrectionView(APIView):
+    """POST {date, values: {column: {row: change}}} -> the day sheet. See godown.save_dsr_corrections."""
+    permission_classes = [DSRCorrectionPermission]
+
+    def post(self, request):
+        import datetime
+        from .godown import day_sheet, save_dsr_corrections
+        try:
+            day = datetime.date.fromisoformat(request.data.get('date') or '')
+            summary = save_dsr_corrections(day, request.data.get('values'), request.user)
+        except (ValueError, ArithmeticError) as exc:
+            return Response({'detail': f'Could not save: {exc}'}, status=400)
+        return Response({**day_sheet(day), 'saved': summary})
