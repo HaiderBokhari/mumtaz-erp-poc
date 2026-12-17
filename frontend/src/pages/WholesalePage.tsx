@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState, type KeyboardEvent } from 'react'
 import api from '../api/client'
 import ExcelButton from '../components/ExcelButton'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
@@ -53,6 +53,23 @@ function groupsOf(cols: Column[]) {
     else groups.push({ label: c.group, span: 1 })
   }
   return groups
+}
+
+/**
+ * Arrow keys move between the entry boxes (Kamran, 17 Dec 2026): up / down between the
+ * actual and rate-given rows of every wholesaler, left / right between SKUs; Enter goes to
+ * the next SKU. Arrows never change the number.
+ */
+function moveFocus(e: KeyboardEvent<HTMLInputElement>) {
+  const [sec, row, col] = (e.currentTarget.dataset.wcell ?? '').split('|')
+  let [r, c] = [Number(row), Number(col)]
+  if (e.key === 'ArrowRight' || e.key === 'Enter') c += 1
+  else if (e.key === 'ArrowLeft') c -= 1
+  else if (e.key === 'ArrowDown') r += 1
+  else if (e.key === 'ArrowUp') r -= 1
+  else return
+  e.preventDefault()
+  document.querySelector<HTMLInputElement>(`input[data-wcell="${sec}|${r}|${c}"]`)?.focus()
 }
 
 /** Mandi wholesale sheet (Awais, 16 Dec 2026): BIZOM vs actual sale per wholesale outlet, at wholesale rate, with the cut. */
@@ -208,7 +225,6 @@ function DailySheet({ date, setDate }: { date: string; setDate: (d: string) => v
           }
         }
         const sum = (t: Record<string, number>) => cols.reduce((s, c) => s + (t[c.key] ?? 0), 0)
-        const saleFile = (k: string) => num(data.sale_file[k])
         return (
           <div key={sec.key} className="card overflow-auto max-h-[calc(100vh-12rem)]">
             <h2 className="px-3 pt-3 font-medium">{sec.title}</h2>
@@ -232,19 +248,20 @@ function DailySheet({ date, setDate }: { date: string; setDate: (d: string) => v
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => {
+                {rows.map((r, ri) => {
                   const cell = (k: string) => grid[r.ref]?.[k] ?? {}
                   const changed = (k: string, f: Field) => (cell(k)[f] ?? '') !== (original[r.ref]?.[k]?.[f] ?? '')
                   const actual = (k: string) => num(cell(k).actual)
                   const given = (k: string) => cell(k).rate
                   const cut = (k: string) => (given(k) !== undefined && given(k) !== '' && actual(k) ? actual(k) * (rate(k) - num(given(k))) : 0)
                   const rowTotal = (f: (k: string) => number) => cols.reduce((s, c) => s + f(c.key), 0)
-                  const lines: { label: string; render: (k: string) => React.ReactNode; total: number; money?: boolean; tone?: string }[] = [
+                  const lines: { label: string; render: (k: string, ci: number) => React.ReactNode; total: number; money?: boolean; tone?: string }[] = [
                     { label: 'BIZOM sale M', render: (k) => fmtM(num(r.outlet?.cells[k]?.bizom)), total: rowTotal((k) => num(r.outlet?.cells[k]?.bizom)), tone: 'text-slate-500' },
                     {
                       label: 'Actual sale M', total: rowTotal(actual),
-                      render: (k) => (
+                      render: (k, ci) => (
                         <input type="number" step="0.01" min="0" inputMode="decimal" placeholder="0"
+                          data-wcell={`${sec.key}|${ri * 2}|${ci}`} onKeyDown={moveFocus}
                           className={inputClass(changed(k, 'actual'))} value={cell(k).actual ?? ''}
                           onFocus={(e) => e.currentTarget.select()}
                           onChange={(e) => set(r.ref, k, 'actual', e.target.value)} />
@@ -252,8 +269,9 @@ function DailySheet({ date, setDate }: { date: string; setDate: (d: string) => v
                     },
                     {
                       label: 'Rate given Rs/M', total: 0,
-                      render: (k) => (
+                      render: (k, ci) => (
                         <input type="number" step="1" min="0" inputMode="decimal"
+                          data-wcell={`${sec.key}|${ri * 2 + 1}|${ci}`} onKeyDown={moveFocus}
                           placeholder={r.outlet?.cells[k]?.last_rate ? String(Number(r.outlet.cells[k].last_rate)) : '—'}
                           title={r.outlet?.cells[k]?.last_rate ? 'Last rate given to this wholesaler' : undefined}
                           className={`${inputClass(changed(k, 'rate'))} w-24`} value={cell(k).rate ?? ''}
@@ -280,7 +298,7 @@ function DailySheet({ date, setDate }: { date: string; setDate: (d: string) => v
                             )}
                           </td>
                           <td className="text-xs text-slate-500 whitespace-nowrap">{line.label}</td>
-                          {cols.map((c) => <td key={c.key} className="text-right px-1 py-0.5">{line.render(c.key)}</td>)}
+                          {cols.map((c, ci) => <td key={c.key} className="text-right px-1 py-0.5">{line.render(c.key, ci)}</td>)}
                           <td className="text-right font-medium">{line.total ? (line.money ? fmtRs(line.total) : fmtM(line.total)) : ''}</td>
                         </tr>
                       ))}
@@ -302,18 +320,6 @@ function DailySheet({ date, setDate }: { date: string; setDate: (d: string) => v
                     <td className="text-right px-3">{money ? fmtRs(sum(t)) : fmtM(sum(t))}</td>
                   </tr>
                 ))}
-                <tr className="text-slate-600">
-                  <td className="sticky left-0 z-10 bg-white py-1.5 px-3 whitespace-nowrap" colSpan={2}>
-                    Mandi device in Sale File M{data.mandi_dr ? ` (${data.mandi_dr.code.replace('SGD_SGD_', '')})` : ''}
-                  </td>
-                  {cols.map((c) => <td key={c.key} className="text-right px-3">{fmtM(saleFile(c.key))}</td>)}
-                  <td className="text-right px-3">{fmtM(cols.reduce((s, c) => s + saleFile(c.key), 0))}</td>
-                </tr>
-                <tr className="text-red-600">
-                  <td className="sticky left-0 z-10 bg-white py-1.5 px-3 whitespace-nowrap" colSpan={2}>Difference (this sheet − Sale File)</td>
-                  {cols.map((c) => <td key={c.key} className="text-right px-3">{fmtM((tot.actual[c.key] ?? 0) - saleFile(c.key))}</td>)}
-                  <td className="text-right px-3">{fmtM(sum(tot.actual) - cols.reduce((s, c) => s + saleFile(c.key), 0))}</td>
-                </tr>
               </tfoot>
             </table>
           </div>
@@ -322,8 +328,8 @@ function DailySheet({ date, setDate }: { date: string; setDate: (d: string) => v
       <p className="text-xs text-slate-500">
         The six MANDI outlets from BIZOM are always listed; type a name in a spare row to add a new wholesaler (it stays
         on the sheet from then on). The grey figure in &ldquo;Rate given&rdquo; is the last rate given to that wholesaler for
-        that SKU. This sheet is a record: stock and revenue still follow the mandi device&rsquo;s sale in the Daily Sales
-        Entry, shown at the bottom with the difference.
+        that SKU. Arrow keys move between boxes. This sheet is your own record: it
+        does not change the Daily Sales Entry, stock or accounts.
       </p>
     </>
   )
@@ -413,11 +419,6 @@ function MonthlySheet({ month, setMonth }: { month: string; setMonth: (m: string
                     </tr>
                   )
                 })}
-                <tr className="text-slate-600">
-                  <td className="sticky left-0 z-10 bg-white py-1.5 px-3 whitespace-nowrap" colSpan={2}>Mandi device in Sale File M</td>
-                  {cols.map((c) => <td key={c.key} className="text-right px-3">{fmtM(num(data.sale_file[c.key]))}</td>)}
-                  <td className="text-right px-3">{fmtM(cols.reduce((s, c) => s + num(data.sale_file[c.key]), 0))}</td>
-                </tr>
               </tfoot>
             </table>
           </div>
