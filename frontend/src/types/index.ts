@@ -12,13 +12,17 @@ export interface Me {
   last_name: string
   email: string
   is_superuser: boolean
+  is_staff: boolean
   roles: string[]
   profile: {
     phone: string
     dr_code: string
     warehouse: number | null
     supervisor: number | null
+    sales_channel: string
     is_blocked: boolean
+    must_change_password: boolean
+    reset_requested_at: string | null
   }
 }
 

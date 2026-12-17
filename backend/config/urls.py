@@ -2,15 +2,18 @@ from django.conf import settings
 from django.contrib import admin
 from django.http import HttpResponse
 from django.urls import include, path, re_path
-from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from accounts.views import PasswordResetRequestView, ThrottledTokenObtainPairView
 
 from core.views import ClientBundleUploadView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
 
-    path('api/auth/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
+    path('api/auth/token/', ThrottledTokenObtainPairView.as_view(), name='token_obtain_pair'),
     path('api/auth/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('api/auth/password-reset-request/', PasswordResetRequestView.as_view(), name='password_reset_request'),
 
     path('api/', include('accounts.urls')),
     path('api/accounting/', include('accounting.urls')),

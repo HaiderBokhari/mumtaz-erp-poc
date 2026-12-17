@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import Layout from './components/Layout'
 import { useAuth } from './context/AuthContext'
 import AccountingPage from './pages/AccountingPage'
@@ -13,6 +13,8 @@ import SD20Page from './pages/SD20Page'
 import GodownSheetPage from './pages/GodownSheetPage'
 import RTMPage from './pages/RTMPage'
 import WholesalePage from './pages/WholesalePage'
+import UsersPage from './pages/UsersPage'
+import AccountPage from './pages/AccountPage'
 import ScorecardPage from './pages/ScorecardPage'
 import SapBalancePage from './pages/SapBalancePage'
 import PurchaseOrdersPage from './pages/PurchaseOrdersPage'
@@ -24,8 +26,11 @@ import WarehousesPage from './pages/WarehousesPage'
 
 function PrivateRoute({ children }: { children: ReactNode }) {
   const { me, loading } = useAuth()
+  const location = useLocation()
   if (loading) return <div className="min-h-screen flex items-center justify-center text-slate-400">Loading...</div>
   if (!me) return <Navigate to="/login" replace />
+  // A temporary password (new user / admin reset) must be replaced before anything else.
+  if (me.profile?.must_change_password && location.pathname !== '/account') return <Navigate to="/account" replace />
   return <Layout>{children}</Layout>
 }
 
@@ -42,6 +47,8 @@ export default function App() {
       <Route path="/godown-sheet" element={<PrivateRoute><GodownSheetPage /></PrivateRoute>} />
       <Route path="/rtm" element={<PrivateRoute><RTMPage /></PrivateRoute>} />
       <Route path="/wholesale" element={<PrivateRoute><WholesalePage /></PrivateRoute>} />
+      <Route path="/users" element={<PrivateRoute><UsersPage /></PrivateRoute>} />
+      <Route path="/account" element={<PrivateRoute><AccountPage /></PrivateRoute>} />
       <Route path="/scorecard" element={<PrivateRoute><ScorecardPage /></PrivateRoute>} />
       <Route path="/sap-balance" element={<PrivateRoute><SapBalancePage /></PrivateRoute>} />
       <Route path="/catalog" element={<PrivateRoute><CatalogPage /></PrivateRoute>} />

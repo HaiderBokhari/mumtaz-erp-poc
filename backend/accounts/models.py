@@ -38,11 +38,26 @@ class UserProfile(models.Model):
                   'See distribution.channels.',
     )
     is_blocked = models.BooleanField(default=False)
+    must_change_password = models.BooleanField(
+        default=False, help_text='Set when an administrator gives a temporary password; cleared when the user sets their own.',
+    )
+    tokens_valid_after = models.DateTimeField(
+        null=True, blank=True,
+        help_text='Logins issued before this time are signed out (password change / reset / block).',
+    )
+    reset_requested_at = models.DateTimeField(
+        null=True, blank=True, help_text='"Forgot password" asked on the login page, waiting for an administrator.',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
         return f'{self.user.get_full_name() or self.user.username} profile'
+
+    def sign_out_everywhere(self):
+        """Invalidate every login (access and refresh token) issued before now."""
+        from django.utils import timezone
+        self.tokens_valid_after = timezone.now().replace(microsecond=0)
 
     @property
     def roles(self):

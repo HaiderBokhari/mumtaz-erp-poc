@@ -7,6 +7,7 @@ interface AuthContextValue {
   loading: boolean
   login: (username: string, password: string) => Promise<void>
   logout: () => void
+  refreshMe: () => Promise<void>
   hasRole: (...roles: string[]) => boolean
 }
 
@@ -54,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ me, loading, login, logout, hasRole }}>
+    <AuthContext.Provider value={{ me, loading, login, logout, refreshMe: fetchMe, hasRole }}>
       {children}
     </AuthContext.Provider>
   )

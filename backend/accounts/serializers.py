@@ -1,7 +1,19 @@
+import secrets
+
 from django.contrib.auth.models import Group, User
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
 
 from .models import UserProfile
+
+# No look-alike characters (0/O, 1/l/I), so a temporary password can be read out over the phone.
+_TEMP_ALPHABET = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+
+def temporary_password(length=10):
+    return ''.join(secrets.choice(_TEMP_ALPHABET) for _ in range(length))
 
 
 class GroupSerializer(serializers.ModelSerializer):
@@ -13,49 +25,98 @@ class GroupSerializer(serializers.ModelSerializer):
 class UserProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = UserProfile
-        fields = ['phone', 'dr_code', 'warehouse', 'supervisor', 'is_blocked']
+        fields = ['phone', 'dr_code', 'warehouse', 'supervisor', 'sales_channel', 'is_blocked',
+                  'must_change_password', 'reset_requested_at']
+        read_only_fields = ['is_blocked', 'must_change_password', 'reset_requested_at']
 
 
 class UserSerializer(serializers.ModelSerializer):
-    profile = UserProfileSerializer()
+    """
+    Administrator's user screen (requirement doc, Access Control #3: create, edit and
+    block users, assign or change their role). ``is_admin`` = may manage users and has
+    full access (Django staff + superuser).
+    """
+    profile = UserProfileSerializer(required=False)
     roles = serializers.SerializerMethodField()
     group_ids = serializers.PrimaryKeyRelatedField(
-        source='groups', queryset=Group.objects.all(), many=True, write_only=True, required=False
+        source='groups', queryset=Group.objects.all(), many=True, required=False
     )
+    is_admin = serializers.BooleanField(source='is_superuser', required=False)
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    has_password = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
-            'id', 'username', 'first_name', 'last_name', 'email',
-            'is_active', 'roles', 'group_ids', 'profile',
+            'id', 'username', 'first_name', 'last_name', 'email', 'is_active', 'is_admin',
+            'roles', 'group_ids', 'profile', 'last_login', 'date_joined', 'password', 'has_password',
         ]
+        read_only_fields = ['is_active', 'last_login', 'date_joined']
 
     def get_roles(self, obj):
-        return list(obj.groups.values_list('name', flat=True))
+        return [g.name for g in obj.groups.all()]
 
+    def get_has_password(self, obj):
+        return obj.has_usable_password()
+
+    def validate_username(self, value):
+        value = value.strip().lower()
+        qs = User.objects.filter(username__iexact=value)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('This username is already taken.')
+        return value
+
+    def validate(self, attrs):
+        request = self.context.get('request')
+        if self.instance and request and self.instance.pk == request.user.pk and attrs.get('is_superuser') is False:
+            raise serializers.ValidationError({'is_admin': 'You cannot remove your own administrator access.'})
+        password = attrs.get('password')
+        if password:
+            try:
+                validate_password(password, User(username=attrs.get('username', ''),
+                                                 first_name=attrs.get('first_name', '')))
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError({'password': exc.messages})
+        return attrs
+
+    @transaction.atomic
     def create(self, validated_data):
         profile_data = validated_data.pop('profile', {})
         groups = validated_data.pop('groups', [])
-        password = self.initial_data.get('password') or User.objects.make_random_password()
-        user = User(**validated_data)
+        password = validated_data.pop('password', '') or temporary_password()
+        is_admin = validated_data.pop('is_superuser', False)
+        user = User(**validated_data, is_superuser=is_admin, is_staff=is_admin)
         user.set_password(password)
         user.save()
-        if groups:
-            user.groups.set(groups)
-        UserProfile.objects.create(user=user, **profile_data)
+        user.groups.set(groups)
+        user.profile, _ = UserProfile.objects.update_or_create(
+            user=user, defaults={**profile_data, 'must_change_password': True})
+        user.temporary_password = password
         return user
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         profile_data = validated_data.pop('profile', None)
         groups = validated_data.pop('groups', None)
+        validated_data.pop('password', None)   # passwords change only through reset_password
+        if 'is_superuser' in validated_data:
+            instance.is_staff = validated_data['is_superuser']
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
         if groups is not None:
             instance.groups.set(groups)
         if profile_data:
-            UserProfile.objects.update_or_create(user=instance, defaults=profile_data)
+            instance.profile, _ = UserProfile.objects.update_or_create(user=instance, defaults=profile_data)
         return instance
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if getattr(instance, 'temporary_password', None):
+            data['temporary_password'] = instance.temporary_password
+        return data
 
 
 class MeSerializer(serializers.ModelSerializer):
@@ -66,8 +127,27 @@ class MeSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'id', 'username', 'first_name', 'last_name', 'email',
-            'is_superuser', 'roles', 'profile',
+            'is_superuser', 'is_staff', 'roles', 'profile',
         ]
 
     def get_roles(self, obj):
         return list(obj.groups.values_list('name', flat=True))
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField()
+    new_password = serializers.CharField()
+
+    def validate_current_password(self, value):
+        if not self.context['request'].user.check_password(value):
+            raise serializers.ValidationError('Current password is wrong.')
+        return value
+
+    def validate(self, attrs):
+        if attrs['new_password'] == attrs['current_password']:
+            raise serializers.ValidationError({'new_password': 'Choose a password different from the current one.'})
+        try:
+            validate_password(attrs['new_password'], self.context['request'].user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({'new_password': exc.messages})
+        return attrs

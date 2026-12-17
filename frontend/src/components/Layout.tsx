@@ -40,7 +40,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           <div className="text-xs text-white/60">Distribution ERP &middot; POC</div>
         </div>
         <nav className="flex-1 px-3 py-4 space-y-1">
-          {NAV_ITEMS.map((item) => (
+          {[...NAV_ITEMS, ...(me?.is_staff ? [{ to: '/users', label: 'Users', icon: '🔐' }] : [])].map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -65,10 +65,12 @@ export default function Layout({ children }: { children: ReactNode }) {
         <header className="no-print h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0">
           <div className="text-sm text-slate-500">Sargodha &middot; PTC Distribution</div>
           <div className="flex items-center gap-4">
-            <div className="text-right">
+            <NavLink to="/account" className="text-right hover:opacity-80" title="My account: change password">
               <div className="text-sm font-medium">{me?.first_name} {me?.last_name || me?.username}</div>
-              <div className="text-xs text-slate-500">{me?.roles.join(', ') || (me?.is_superuser ? 'Owner' : '')}</div>
-            </div>
+              <div className="text-xs text-slate-500">
+                {me?.roles.join(', ') || (me?.is_superuser ? 'Owner' : '')} &middot; <span className="text-brand-600">My account</span>
+              </div>
+            </NavLink>
             <button className="btn-secondary" onClick={handleLogout}>
               Log out
             </button>

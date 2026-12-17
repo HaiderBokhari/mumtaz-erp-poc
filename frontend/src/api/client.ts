@@ -44,6 +44,8 @@ async function refreshAccessToken(): Promise<string | null> {
     const response = await axios.post(`${API_BASE_URL}/auth/token/refresh/`, { refresh })
     const newAccess = response.data.access as string
     localStorage.setItem(ACCESS_TOKEN_KEY, newAccess)
+    // Refresh tokens rotate: keep the new one.
+    if (response.data.refresh) localStorage.setItem(REFRESH_TOKEN_KEY, response.data.refresh as string)
     return newAccess
   } catch {
     clearTokens()
