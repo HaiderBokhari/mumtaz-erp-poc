@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react'
 import api from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import ExcelButton from '../components/ExcelButton'
 
 interface Row { date: string; online: string; other: string; invoice: string; balance: string; seeded: boolean }
@@ -42,6 +43,7 @@ function Position({ label, value, sub }: { label: string; value: number; sub?: s
 export default function SapBalancePage() {
   const [month, setMonth] = useState(thisMonth())
   const [sheet, setSheet] = useState<Sheet | null>(null)
+  const { isPtc } = useAuth()
   const [tab, setTab] = useState<'daily' | 'payments' | 'invoices'>('daily')
   const [pay, setPay] = useState({ date: today(), amount: '', reference: '', bank: '', note: '' })
   const [opening, setOpening] = useState({ date: '', amount: '' })
@@ -117,9 +119,9 @@ export default function SapBalancePage() {
         <div>
           <h1 className="text-xl font-semibold">SAP Account with PTC</h1>
           <p className="text-sm text-slate-500 max-w-3xl">
-            Every online payment into SAP, every PTC invoice against it, and what is outstanding. Enter each payment
+            Every online payment into SAP, every PTC invoice against it, and what is outstanding.{!isPtc && <> Enter each payment
             with its SAP / bank reference; invoices come in automatically from the PTC purchase orders and the PTC
-            receiving on the Godown Sheet.
+            receiving on the Godown Sheet.</>}
           </p>
         </div>
         <div className="flex items-center gap-2 no-print">
@@ -148,7 +150,7 @@ export default function SapBalancePage() {
         <Position label={`Balance end of ${monthName}`} value={n(sheet.closing)} sub={`brought forward Rs ${money(n(sheet.opening))}`} />
       </div>
 
-      <form onSubmit={addPayment} className="card p-4 no-print">
+      {!isPtc && <form onSubmit={addPayment} className="card p-4 no-print">
         <div className="text-sm font-medium mb-2">Add a payment to PTC (SAP online)</div>
         <div className="flex flex-wrap items-end gap-2">
           <label className="text-xs text-slate-500">Date
@@ -173,7 +175,7 @@ export default function SapBalancePage() {
           </label>
           <button className="btn-primary" disabled={busy}>{busy ? 'Saving...' : 'Save payment'}</button>
         </div>
-      </form>
+      </form>}
 
       <div className="flex items-center gap-1 no-print">
         {([['daily', 'Daily SAP balance'], ['payments', `Payments (${sheet.payments.length})`], ['invoices', `PTC invoices (${sheet.invoices.length})`]] as const).map(([k, label]) => (
@@ -182,12 +184,12 @@ export default function SapBalancePage() {
             {label}
           </button>
         ))}
-        <button className="ml-auto text-xs text-brand-700 underline" onClick={() => setShowDisc((s) => !s)}>
+        {!isPtc && <><button className="ml-auto text-xs text-brand-700 underline" onClick={() => setShowDisc((s) => !s)}>
           Add trade discount (claim)
         </button>
         <button className="ml-3 text-xs text-brand-700 underline" onClick={() => setShowOpening((s) => !s)}>
           {sheet.opening_set ? 'Change opening SAP balance' : 'Set opening SAP balance'}
-        </button>
+        </button></>}
       </div>
 
       {showDisc && (
@@ -290,7 +292,7 @@ export default function SapBalancePage() {
                   <td className="text-right">{money(n(p.amount))}</td>
                   <td>{p.reference}</td><td>{p.bank}</td><td>{p.note}</td><td className="text-slate-500">{p.by}</td>
                   <td className="no-print text-right">
-                    <button className="text-xs text-red-600 underline" disabled={busy} onClick={() => removePayment(p)}>Remove</button>
+                    <button className="text-xs text-red-600 underline" disabled={busy} onClick={() => removePayment(p)} hidden={isPtc}>Remove</button>
                   </td>
                 </tr>
               ))}
@@ -334,7 +336,7 @@ export default function SapBalancePage() {
                     <td className="whitespace-nowrap">{t.date}</td><td>{t.invoice_no}</td>
                     <td className="text-right">{money(n(t.amount))}</td><td>{t.note}</td><td className="text-slate-500">{t.by}</td>
                     <td className="no-print text-right">
-                      <button className="text-xs text-red-600 underline" disabled={busy} onClick={() => removeDiscount(t)}>Remove</button>
+                      <button className="text-xs text-red-600 underline" disabled={busy} onClick={() => removeDiscount(t)} hidden={isPtc}>Remove</button>
                     </td>
                   </tr>
                 ))}

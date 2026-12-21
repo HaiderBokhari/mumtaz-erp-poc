@@ -149,6 +149,13 @@ class SalesOrderViewSet(viewsets.ModelViewSet):
     search_fields = ['so_number', 'ptc_reference_number']
     ordering_fields = ['order_date', 'timestamp']
 
+    def get_queryset(self):
+        from accounts.ptc_view import is_ptc_view
+        qs = super().get_queryset()
+        if is_ptc_view(self.request.user):
+            qs = qs.filter(source=SalesOrder.SOURCE_BIZOM_UPLOAD)   # PTC view: BIZOM invoices only
+        return qs
+
     def perform_create(self, serializer):
         extra = {'created_by': self.request.user}
         if not serializer.validated_data.get('so_number'):

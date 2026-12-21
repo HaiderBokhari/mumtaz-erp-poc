@@ -2,7 +2,7 @@ import datetime
 from collections import defaultdict
 from decimal import Decimal
 
-from django.db.models import Case, CharField, DecimalField, F, Max, Sum, Value, When
+from django.db.models import Case, CharField, Count, DecimalField, F, Max, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.permissions import IsAuthenticated
@@ -13,6 +13,8 @@ from accounting.models import ChartOfAccount, Party, PartyBalance
 from distribution.models import ActualSale, DRSettlement, SalesOrder, SalesOrderLine
 from purchasing.models import PurchaseOrder
 from warehouses.models import SafetyStockLevel, StockLevel
+
+from accounts.ptc_view import is_ptc_view
 
 from .payout import dr_payout_rows
 
@@ -364,7 +366,8 @@ class SD20View(APIView):
         from warehouses.models import StockLedgerEntry, Warehouse
 
         start, end, label, months = month_range(request)
-        book = 'company' if request.query_params.get('book') == 'company' else 'actual'
+        ptc = is_ptc_view(request.user)
+        book = 'company' if ptc or request.query_params.get('book') == 'company' else 'actual'
         sku_param = request.query_params.get('sku', 'all')
         skus = SKU.objects.all()
         if sku_param in ('fmc', 'nc'):
@@ -441,6 +444,12 @@ class SD20View(APIView):
 
         sku_options = [{'id': s.id, 'name': s.name, 'brand': s.brand.name}
                        for s in SKU.objects.select_related('brand').order_by('category', 'brand__name', 'name')]
+        if ptc:
+            # PTC view: BIZOM sales and PTC receipts only, no stock balance (the system's opening
+            # is the physical godown, not the company book).
+            hidden = ('balance', 'closing', 'adjustments', 'unposted_sales')
+            rows = [{k: v for k, v in r.items() if k not in hidden} for r in rows]
+            totals = {k: v for k, v in totals.items() if k not in hidden}
         return Response({
             'month': label, 'months': months, 'book': book, 'sku': sku_param, 'skus': sku_options,
             'sale_columns': [{'key': k, 'label': lbl} for k, lbl, _ch in SD20_SALE_COLUMNS],
@@ -578,7 +587,7 @@ class ScorecardView(APIView):
 
         start, month_end, label, months = month_range(request)
         by = 'channel' if request.query_params.get('by') == 'channel' else 'sku'
-        book = 'actual' if request.query_params.get('book') == 'actual' else 'company'
+        book = 'actual' if request.query_params.get('book') == 'actual' and not is_ptc_view(request.user) else 'company'
         day = request.query_params.get('date')
         if day:
             through = min(month_end, datetime.date.fromisoformat(day))
@@ -678,4 +687,78 @@ class ScorecardView(APIView):
                 'last_year': {'label': ly_start.strftime('%b %Y'), 'has_data': has(*_same_days(ly_start, n))},
             },
             'rows': rows, 'sections': sections, 'total': total, 'target': target,
+        })
+
+
+class PtcDashboardView(APIView):
+    """
+    Dashboard of the "PTC View" login (owner, 21 Dec 2026): the month exactly as
+    BIZOM has it, from the BIZOM invoices only (company book), beside PTC's own
+    deliveries. Volume by day, brand, channel and DR (with FSO and target), outlets
+    billed and top outlets. Nothing from the actual book or the Madam adjustment.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from distribution.models import SalesTarget
+        from purchasing.models import PurchaseOrderLine
+
+        months = sorted({d.strftime('%Y-%m') for d in SalesOrder.objects.filter(
+            source=SalesOrder.SOURCE_BIZOM_UPLOAD, status=SalesOrder.STATUS_CONFIRMED).dates('order_date', 'month')},
+            reverse=True)
+        label = request.query_params.get('month') or (months[0] if months else timezone.localdate().strftime('%Y-%m'))
+        year, month = map(int, label.split('-'))
+        start = datetime.date(year, month, 1)
+        end = (start + datetime.timedelta(days=32)).replace(day=1) - datetime.timedelta(days=1)
+
+        lines = (_company_lines(start, end).filter(sales_order__source=SalesOrder.SOURCE_BIZOM_UPLOAD)
+                 .annotate(ch=CompanyVsActualView.GROUPS['channel'][0]))
+        value = F('quantity') * F('unit_price')
+        tot = lines.aggregate(m=_money_sum('quantity'), value=_money_sum(value))
+        orders = SalesOrder.objects.filter(order_date__gte=start, order_date__lte=end,
+                                           source=SalesOrder.SOURCE_BIZOM_UPLOAD, status=SalesOrder.STATUS_CONFIRMED)
+
+        def grouped(key, order='-m'):
+            return [{'key': r['k'], 'm': r['m'], 'value': r['value']} for r in
+                    lines.values(k=F(key) if isinstance(key, str) else key).annotate(m=_money_sum('quantity'), value=_money_sum(value)).order_by(order)]
+
+        targets = defaultdict(lambda: D0)
+        for t in SalesTarget.objects.filter(year=year, month=month).values('dr_id').annotate(q=Sum('target_volume_m')):
+            targets[t['dr_id']] = t['q']
+        drs = []
+        for r in (lines.values('sales_order__dr_id', 'sales_order__dr__first_name', 'sales_order__dr__last_name',
+                               'sales_order__dr__profile__dr_code', 'sales_order__dr__profile__supervisor__user__first_name')
+                  .annotate(m=_money_sum('quantity'), value=_money_sum(value),
+                            outlets=Count('sales_order__shop', distinct=True))
+                  .order_by('sales_order__dr__profile__dr_code')):
+            target = targets.get(r['sales_order__dr_id'], D0)
+            drs.append({
+                'code': r['sales_order__dr__profile__dr_code'] or '',
+                'name': f"{r['sales_order__dr__first_name'] or ''} {r['sales_order__dr__last_name'] or ''}".strip(),
+                'fso': r['sales_order__dr__profile__supervisor__user__first_name'] or '',
+                'm': r['m'], 'value': r['value'], 'outlets': r['outlets'], 'target': target,
+                'achievement_pct': round(_f(r['m']) / _f(target) * 100, 1) if target else None,
+            })
+
+        top_outlets = [{'name': r['sales_order__shop__name'], 'channel': r['ch'], 'm': r['m'], 'value': r['value']}
+                       for r in lines.values('sales_order__shop__name', 'ch')
+                       .annotate(m=_money_sum('quantity'), value=_money_sum(value)).order_by('-value')[:10]]
+
+        received = (PurchaseOrderLine.objects
+                    .filter(purchase_order__status=PurchaseOrder.STATUS_RECEIVED,
+                            purchase_order__order_date__gte=start, purchase_order__order_date__lte=end)
+                    .aggregate(m=_money_sum('quantity'), value=_money_sum(F('quantity') * F('unit_cost'))))
+
+        return Response({
+            'month': label, 'months': months,
+            'bizom_m': tot['m'], 'bizom_value': tot['value'],
+            'invoices': orders.count(), 'outlets_billed': orders.values('shop').distinct().count(),
+            'drs_selling': orders.values('dr').distinct().count(),
+            'ptc_received_m': received['m'], 'ptc_received_value': received['value'],
+            'daily': [{'day': r['key'].isoformat(), 'm': r['m'], 'value': r['value']}
+                      for r in grouped('sales_order__order_date', 'k')],
+            'brands': grouped('sku__brand__name'),
+            'channels': grouped('ch'),
+            'drs': drs,
+            'top_outlets': top_outlets,
         })

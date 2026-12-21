@@ -181,6 +181,9 @@ ROLE_FSO = 'Field Sales Officer'
 ROLE_SALES_MANAGER = 'Sales Manager'
 ROLE_WAREHOUSE_STAFF = 'Warehouse Staff'
 ROLE_DR = 'Distribution Representative'
+# Read-only login to show PTC representatives the system: BIZOM (company book) figures only
+# (owner, 21 Dec 2026). Limited server-side to accounts.ptc_view.ALLOWED.
+ROLE_PTC_VIEW = 'PTC View'
 
 ALL_ROLES = [
     ROLE_OWNER,
@@ -189,4 +192,5 @@ ALL_ROLES = [
     ROLE_SALES_MANAGER,
     ROLE_WAREHOUSE_STAFF,
     ROLE_DR,
+    ROLE_PTC_VIEW,
 ]

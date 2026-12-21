@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
 import api from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import BizomUpload from '../components/BizomUpload'
 import type { Paginated, SalesOrder, SKU, Shop, Warehouse } from '../types'
 import { formatMoney } from '../utils/format'
@@ -25,6 +26,7 @@ export default function SalesOrdersPage() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [skus, setSkus] = useState<SKU[]>([])
   const [loading, setLoading] = useState(true)
+  const { isPtc } = useAuth()
   const [showForm, setShowForm] = useState(false)
   const [shop, setShop] = useState('')
   const [warehouse, setWarehouse] = useState('')
@@ -120,9 +122,9 @@ export default function SalesOrdersPage() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-xl font-semibold">Sales Orders</h1>
-          <p className="text-sm text-slate-500">The company book: invoices from BIZOM, uploaded from BIZOM&rsquo;s own reports.</p>
+          <p className="text-sm text-slate-500">{isPtc ? 'Invoices from BIZOM, uploaded from BIZOM\u2019s own reports.' : <>The company book: invoices from BIZOM, uploaded from BIZOM&rsquo;s own reports.</>}</p>
         </div>
-        <div className="flex items-center gap-2 no-print">
+        {!isPtc && <div className="flex items-center gap-2 no-print">
           <button className="btn-secondary" onClick={() => setShowUpload((s) => !s)}>
             {showUpload ? 'Hide upload' : 'Upload BIZOM reports'}
           </button>
@@ -132,9 +134,9 @@ export default function SalesOrdersPage() {
           <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
             {showForm ? 'Cancel' : '+ New Sales Order'}
           </button>
-        </div>
+        </div>}
       </div>
-      {showUpload && <BizomUpload skus={skus} onDone={loadOrders} />}
+      {showUpload && !isPtc && <BizomUpload skus={skus} onDone={loadOrders} />}
 
       {showMovement && (
         <div className="card overflow-x-auto">
@@ -233,7 +235,7 @@ export default function SalesOrdersPage() {
                 <td className="text-right">Rs {formatMoney(so.total_value)}</td>
                 <td>{so.order_date}</td>
                 <td className="text-right">
-                  {so.status === 'DRAFT' && (
+                  {!isPtc && so.status === 'DRAFT' && (
                     <button className="btn-secondary" disabled={busyId === so.id} onClick={() => confirmOrder(so)}>Confirm</button>
                   )}
                 </td>

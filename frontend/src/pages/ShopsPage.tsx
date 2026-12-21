@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import api from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import type { Channel, Paginated, Shop } from '../types'
 import { formatMoney } from '../utils/format'
 
@@ -11,6 +12,7 @@ export default function ShopsPage() {
   const [channelType, setChannelType] = useState('')
   const [channels, setChannels] = useState<Channel[]>([])
   const [loading, setLoading] = useState(true)
+  const { isPtc } = useAuth()
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({ name: '', channel: '', locality: '', address: '', contact_name: '', contact_phone: '', credit_limit: '0' })
   const [error, setError] = useState('')
@@ -68,9 +70,9 @@ export default function ShopsPage() {
             retail/wholesale and urban/rural/mandi fields; filer status from the outlet&rsquo;s price list.
           </p>
         </div>
-        <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
+        {!isPtc && <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
           {showForm ? 'Cancel' : '+ New Shop'}
-        </button>
+        </button>}
       </div>
 
       {showForm && (
@@ -108,7 +110,7 @@ export default function ShopsPage() {
       <div className="card overflow-x-auto">
         <table className="data-table">
           <thead>
-            <tr><th>Outlet</th><th>DR</th><th>Channel</th><th>Area</th><th>Visit days</th><th>Filer</th><th className="text-right">Outstanding</th></tr>
+            <tr><th>Outlet</th><th>DR</th><th>Channel</th><th>Area</th><th>Visit days</th><th>Filer</th>{!isPtc && <th className="text-right">Outstanding</th>}</tr>
           </thead>
           <tbody>
             {loading ? (
@@ -132,7 +134,7 @@ export default function ShopsPage() {
                     {shop.filer_status === 'FILER' ? 'Filer' : 'Non-filer'}
                   </span>
                 </td>
-                <td className="text-right">Rs {formatMoney(shop.outstanding_balance)}</td>
+                {!isPtc && <td className="text-right">Rs {formatMoney(shop.outstanding_balance)}</td>}
               </tr>
             ))}
           </tbody>

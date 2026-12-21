@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import api from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
 import ExcelButton from '../components/ExcelButton'
 
@@ -34,7 +35,8 @@ const fmt = (v: Num | undefined) => {
  */
 export default function SD20Page() {
   const [month, setMonth] = useState('')
-  const [book, setBook] = useState<Book>('actual')
+  const { isPtc } = useAuth()
+  const [book, setBook] = useState<Book>(isPtc ? 'company' : 'actual')
   const [sku, setSku] = useState('fmc')
   const [data, setData] = useState<SD20Response | null>(null)
   const [loading, setLoading] = useState(true)
@@ -68,13 +70,14 @@ export default function SD20Page() {
         <div>
           <h1 className="text-xl font-semibold">SD-20 Daily Sales Register{month && ` — ${monthLabel(month)}`}</h1>
           <p className="text-sm text-slate-500 max-w-3xl">
+            {isPtc ? <>Sargodha depot, in M: BIZOM sales by channel, day by day, with PTC deliveries.</> : <>
             Sargodha depot, in M. <b>Actual</b> is built from the Sale File and the godown stock;{' '}
             <b>Company (BIZOM)</b> uses BIZOM invoices, the version PTC sees, to match the company DSR.
-            Closing = Balance + Received + Transfers &minus; Sales &plusmn; Adjustments.
+            Closing = Balance + Received + Transfers &minus; Sales &plusmn; Adjustments.</>}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 no-print">
-          <div className="flex rounded-lg border border-slate-300 overflow-hidden text-sm">
+          {!isPtc && <div className="flex rounded-lg border border-slate-300 overflow-hidden text-sm">
             {(['actual', 'company'] as Book[]).map((b) => (
               <button
                 key={b}
@@ -84,7 +87,7 @@ export default function SD20Page() {
                 {b === 'actual' ? 'Actual (Sale File)' : 'Company (BIZOM)'}
               </button>
             ))}
-          </div>
+          </div>}
           <select className="input w-auto" value={sku} onChange={(e) => setSku(e.target.value)}>
             <option value="fmc">Cigarettes (FMC) total</option>
             <option value="nc">Velo (NC) total</option>
@@ -113,15 +116,15 @@ export default function SD20Page() {
             <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
               <tr className="align-bottom">
                 <th className="sticky left-0 z-30 bg-white">Date</th>
-                <th className="text-right">Balance</th>
+                {!isPtc && <th className="text-right">Balance</th>}
                 <th className="text-right">Received</th>
                 <th className="text-right">Transfers</th>
                 {saleCols.map((c) => <th key={c.key} className="text-right whitespace-normal min-w-[5.5rem]">{c.label}</th>)}
                 <th className="text-right">Total Sales</th>
                 <th className="text-right">To-date Sales</th>
                 <th className="text-right whitespace-normal min-w-[5.5rem]">Free / Scheme Stock</th>
-                <th className="text-right">D&amp;D / Adj.</th>
-                <th className="text-right">Closing Balance</th>
+                {!isPtc && <th className="text-right">D&amp;D / Adj.</th>}
+                {!isPtc && <th className="text-right">Closing Balance</th>}
               </tr>
             </thead>
             <tbody>
@@ -135,15 +138,15 @@ export default function SD20Page() {
                           <span className="font-medium">{Number(r.date.slice(8, 10))}</span>
                           <span className="ml-2 text-xs text-slate-400">{r.weekday.slice(0, 3)}</span>
                         </td>
-                        <td className="text-right">{fmt(r.balance)}</td>
+                        {!isPtc && <td className="text-right">{fmt(r.balance)}</td>}
                         <td className="text-right">{fmt(r.received)}</td>
                         <td className="text-right">{fmt(r.transfers)}</td>
                         {saleCols.map((c) => <td key={c.key} className="text-right">{fmt(r[c.key])}</td>)}
                         <td className="text-right font-medium">{fmt(r.total_sales)}</td>
                         <td className="text-right text-slate-500">{fmt(r.todate_sales)}</td>
                         <td className="text-right">{fmt(r.free_stock)}</td>
-                        <td className="text-right">{fmt(r.adjustments)}</td>
-                        <td className="text-right font-medium">{fmt(r.closing)}</td>
+                        {!isPtc && <td className="text-right">{fmt(r.adjustments)}</td>}
+                        {!isPtc && <td className="text-right font-medium">{fmt(r.closing)}</td>}
                       </tr>
                     )
                   })}
@@ -153,15 +156,15 @@ export default function SD20Page() {
                     return (
                       <tr className="bg-slate-50 font-semibold">
                         <td className="sticky left-0 z-10 bg-slate-50">Total</td>
-                        <td className="text-right">{fmt(rows[0].balance)}</td>
+                        {!isPtc && <td className="text-right">{fmt(rows[0].balance)}</td>}
                         <td className="text-right">{fmt(t.received)}</td>
                         <td className="text-right">{fmt(t.transfers)}</td>
                         {saleCols.map((c) => <td key={c.key} className="text-right">{fmt(t[c.key])}</td>)}
                         <td className="text-right">{fmt(t.total_sales)}</td>
                         <td className="text-right">{fmt(last.todate_sales)}</td>
                         <td className="text-right">{fmt(t.free_stock)}</td>
-                        <td className="text-right">{fmt(t.adjustments)}</td>
-                        <td className="text-right">{fmt(last.closing)}</td>
+                        {!isPtc && <td className="text-right">{fmt(t.adjustments)}</td>}
+                        {!isPtc && <td className="text-right">{fmt(last.closing)}</td>}
                       </tr>
                     )
                   })()}
@@ -171,25 +174,25 @@ export default function SD20Page() {
             <tfoot>
               <tr className="bg-slate-100 font-semibold border-t-2 border-slate-300">
                 <td className="sticky left-0 z-10 bg-slate-100 py-2">Month</td>
-                <td className="text-right">{fmt(data.totals.balance)}</td>
+                {!isPtc && <td className="text-right">{fmt(data.totals.balance)}</td>}
                 <td className="text-right">{fmt(data.totals.received)}</td>
                 <td className="text-right">{fmt(data.totals.transfers)}</td>
                 {saleCols.map((c) => <td key={c.key} className="text-right">{fmt(data.totals[c.key])}</td>)}
                 <td className="text-right">{fmt(data.totals.total_sales)}</td>
                 <td className="text-right">{fmt(data.totals.todate_sales)}</td>
                 <td className="text-right">{fmt(data.totals.free_stock)}</td>
-                <td className="text-right">{fmt(data.totals.adjustments)}</td>
-                <td className="text-right">{fmt(data.totals.closing)}</td>
+                {!isPtc && <td className="text-right">{fmt(data.totals.adjustments)}</td>}
+                {!isPtc && <td className="text-right">{fmt(data.totals.closing)}</td>}
               </tr>
             </tfoot>
           </table>
         </div>
       )}
-      <p className="text-xs text-slate-500">
+      {!isPtc && <p className="text-xs text-slate-500">
         Army / Outstation stays empty (distributor, 2 Dec 2026). Free / Scheme Stock is free stock PTC gives with new
         stock; it fills in once those receipts are entered. Transfers are depot transfers in or out (e.g. from Pindi);
         stock moved into the Madam godown stays in this register because it is in the same building.
-      </p>
+      </p>}
     </div>
   )
 }

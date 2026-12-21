@@ -2,6 +2,18 @@ import type { ReactNode } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 
+const PTC_NAV = [
+  { to: '/', label: 'Dashboard', icon: '📊' },
+  { to: '/sales-orders', label: 'BIZOM Invoices', icon: '🚚' },
+  { to: '/rtm', label: 'RTM (Unique / Active)', icon: '🎯' },
+  { to: '/scorecard', label: 'Scorecard', icon: '📈' },
+  { to: '/sd20', label: 'SD-20 Sales Register', icon: '📒' },
+  { to: '/shops', label: 'Outlets', icon: '🏪' },
+  { to: '/catalog', label: 'Brands & SKUs', icon: '📦' },
+  { to: '/purchase-orders', label: 'PTC Purchases', icon: '🧾' },
+  { to: '/sap-balance', label: 'SAP Account (PTC)', icon: '🏦' },
+]
+
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: '📊' },
   { to: '/company-vs-actual', label: 'Company vs Actual', icon: '⚖️' },
@@ -24,7 +36,7 @@ const NAV_ITEMS = [
 ]
 
 export default function Layout({ children }: { children: ReactNode }) {
-  const { me, logout } = useAuth()
+  const { me, logout, isPtc } = useAuth()
   const navigate = useNavigate()
 
   function handleLogout() {
@@ -37,10 +49,10 @@ export default function Layout({ children }: { children: ReactNode }) {
       <aside className="no-print w-64 bg-brand-900 text-white flex flex-col shrink-0">
         <div className="px-5 py-5 border-b border-white/10">
           <div className="text-lg font-semibold leading-tight">Mumtaz &amp; Co</div>
-          <div className="text-xs text-white/60">Distribution ERP &middot; POC</div>
+          <div className="text-xs text-white/60">Distribution ERP{isPtc ? '' : <> &middot; POC</>}</div>
         </div>
         <nav className="flex-1 px-3 py-4 space-y-1">
-          {[...NAV_ITEMS, ...(me?.is_staff ? [{ to: '/users', label: 'Users', icon: '🔐' }] : [])].map((item) => (
+          {(isPtc ? PTC_NAV : [...NAV_ITEMS, ...(me?.is_staff ? [{ to: '/users', label: 'Users', icon: '🔐' }] : [])]).map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

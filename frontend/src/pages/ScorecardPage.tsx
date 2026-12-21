@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import api from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
 import ExcelButton from '../components/ExcelButton'
 
@@ -53,6 +54,7 @@ export default function ScorecardPage() {
   const [month, setMonth] = useState('')
   const [date, setDate] = useState('')
   const [by, setBy] = useState<'sku' | 'channel'>('sku')
+  const { isPtc } = useAuth()
   const [book, setBook] = useState<'company' | 'actual'>('company')
   const [data, setData] = useState<ScorecardResponse | null>(null)
   const [loading, setLoading] = useState(true)
@@ -124,7 +126,7 @@ export default function ScorecardPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2 no-print">
           <Toggle value={by} onChange={setBy} options={[['sku', 'SKU-wise'], ['channel', 'Channel-wise']]} />
-          <Toggle value={book} onChange={setBook} options={[['company', 'BIZOM'], ['actual', 'Actual']]} />
+          {!isPtc && <Toggle value={book} onChange={setBook} options={[['company', 'BIZOM'], ['actual', 'Actual']]} />}
           {data && data.months.length > 0 && <MonthPicker months={data.months} value={month} onChange={(m) => { setDate(''); setMonth(m) }} />}
           <label className="flex items-center gap-1 text-sm text-slate-500">
             up to
@@ -172,8 +174,8 @@ export default function ScorecardPage() {
       )}
       <p className="text-xs text-slate-500">
         Every column compares the same days of the month (1–{data?.days ?? 'N'}). Last quarter is the average of the three
-        months before, over the months that have sales. BIZOM is the company book (invoices); Actual is the daily sale
-        sheet. The DR targets are one total per DR, so they are compared with the sales of the DRs that have a target.
+        months before, over the months that have sales.{isPtc ? ' Figures are BIZOM invoices.' : ' BIZOM is the company book (invoices); Actual is the daily sale sheet.'}
+        {' '}The DR targets are one total per DR, so they are compared with the sales of the DRs that have a target.
       </p>
     </div>
   )

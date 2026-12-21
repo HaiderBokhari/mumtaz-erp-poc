@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import api from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import type { Brand, Paginated, SKU } from '../types'
 import { formatMoney } from '../utils/format'
 
@@ -8,6 +9,7 @@ export default function CatalogPage() {
   const [skus, setSkus] = useState<SKU[]>([])
   const [brandFilter, setBrandFilter] = useState<number | ''>('')
   const [loading, setLoading] = useState(true)
+  const { isPtc } = useAuth()
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({ code: '', name: '', brand: '', variant: '', pack_size: '', sticks_per_pack: '20', current_cost_price: '' })
   const [error, setError] = useState('')
@@ -57,9 +59,9 @@ export default function CatalogPage() {
           <h1 className="text-xl font-semibold">Brands &amp; SKUs</h1>
           <p className="text-sm text-slate-500">{brands.length} brands &middot; {skus.length} SKUs shown</p>
         </div>
-        <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
+        {!isPtc && <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
           {showForm ? 'Cancel' : '+ New SKU'}
-        </button>
+        </button>}
       </div>
 
       {showForm && (

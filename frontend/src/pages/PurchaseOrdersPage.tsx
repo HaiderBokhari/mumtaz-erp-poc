@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import api from '../api/client'
+import { useAuth } from '../context/AuthContext'
 import type { Paginated, PurchaseOrder, SKU, Warehouse } from '../types'
 import { formatMoney } from '../utils/format'
 import ExcelButton from '../components/ExcelButton'
@@ -26,6 +27,7 @@ export default function PurchaseOrdersPage() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
   const [skus, setSkus] = useState<SKU[]>([])
   const [loading, setLoading] = useState(true)
+  const { isPtc } = useAuth()
   const [showForm, setShowForm] = useState(false)
   const [warehouse, setWarehouse] = useState('')
   const [ptcRef, setPtcRef] = useState('')
@@ -117,9 +119,9 @@ export default function PurchaseOrdersPage() {
           <button className="btn-secondary" onClick={toggleHistory}>
             {showHistory ? 'Hide history' : 'History by SKU'}
           </button>
-          <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
+          {!isPtc && <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
             {showForm ? 'Cancel' : '+ New Purchase Order'}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -202,13 +204,13 @@ export default function PurchaseOrdersPage() {
                 <td className="text-right">Rs {formatMoney(po.total_value)}</td>
                 <td>{po.order_date}</td>
                 <td className="text-right space-x-2 whitespace-nowrap">
-                  {po.status === 'DRAFT' && (
+                  {!isPtc && po.status === 'DRAFT' && (
                     <button className="btn-secondary" disabled={busyId === po.id} onClick={() => runAction(po, 'submit')}>Submit</button>
                   )}
-                  {po.status === 'PENDING_APPROVAL' && (
+                  {!isPtc && po.status === 'PENDING_APPROVAL' && (
                     <button className="btn-secondary" disabled={busyId === po.id} onClick={() => runAction(po, 'approve')}>Approve</button>
                   )}
-                  {po.status === 'SUBMITTED_TO_PTC' && (
+                  {!isPtc && po.status === 'SUBMITTED_TO_PTC' && (
                     <button className="btn-secondary" disabled={busyId === po.id} onClick={() => runAction(po, 'receive')}>Receive</button>
                   )}
                 </td>

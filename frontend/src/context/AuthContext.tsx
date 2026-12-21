@@ -8,8 +8,14 @@ interface AuthContextValue {
   login: (username: string, password: string) => Promise<void>
   logout: () => void
   refreshMe: () => Promise<void>
+  /** Read-only "PTC View" login: BIZOM figures only (owner, 21 Dec 2026). */
+  isPtc: boolean
   hasRole: (...roles: string[]) => boolean
 }
+
+export const PTC_ROLE = 'PTC View'
+// Screens the PTC View login may open (the server enforces the same list).
+export const PTC_PATHS = ['/', '/sales-orders', '/rtm', '/scorecard', '/sd20', '/shops', '/catalog', '/purchase-orders', '/sap-balance', '/account']
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
 
@@ -55,7 +61,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ me, loading, login, logout, refreshMe: fetchMe, hasRole }}>
+    <AuthContext.Provider value={{ me, loading, login, logout, refreshMe: fetchMe, hasRole, isPtc: !!me?.roles.includes(PTC_ROLE) }}>
       {children}
     </AuthContext.Provider>
   )

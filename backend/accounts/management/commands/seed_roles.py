@@ -79,6 +79,15 @@ ROLE_MODEL_PERMISSIONS = {
         ('distribution', 'salestarget'): 'view',
         ('warehouses', 'stocklevel'): 'view',
     },
+    # Read-only, BIZOM figures only; the screens it may open are limited in accounts.ptc_view.
+    settings.ROLE_PTC_VIEW: {
+        ('catalog', 'brand'): 'view', ('catalog', 'sku'): 'view', ('catalog', 'channel'): 'view',
+        ('catalog', 'channelprice'): 'view',
+        ('distribution', 'shop'): 'view', ('distribution', 'salesorder'): 'view',
+        ('distribution', 'salestarget'): 'view',
+        ('purchasing', 'purchaseorder'): 'view',
+        ('warehouses', 'warehouse'): 'view',
+    },
     # Owner is created as a Django superuser (bypasses permission checks entirely)
     # so it intentionally has no explicit grants here.
 }

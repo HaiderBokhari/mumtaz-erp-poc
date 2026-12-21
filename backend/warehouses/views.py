@@ -24,6 +24,11 @@ class WarehouseViewSet(viewsets.ModelViewSet):
     filterset_fields = ['is_active']
     search_fields = ['name', 'code']
 
+    def get_queryset(self):
+        from accounts.ptc_view import is_ptc_view
+        qs = super().get_queryset()
+        return qs.exclude(code='SGD-ADJ') if is_ptc_view(self.request.user) else qs
+
 
 class StockLevelViewSet(viewsets.ReadOnlyModelViewSet):
     """

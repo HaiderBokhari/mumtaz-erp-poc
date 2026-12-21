@@ -21,6 +21,14 @@ class ShopSerializer(serializers.ModelSerializer):
         read_only_fields = ['bizom_outlet_id']
 
 
+    def to_representation(self, instance):
+        from accounts.ptc_view import is_ptc_view
+        data = super().to_representation(instance)
+        request = self.context.get('request')
+        if request is not None and is_ptc_view(request.user):
+            data.pop('outstanding_balance', None)
+        return data
+
 class SalesOrderLineSerializer(serializers.ModelSerializer):
     sku_code = serializers.CharField(source='sku.code', read_only=True)
     sku_name = serializers.CharField(source='sku.name', read_only=True)
