@@ -346,6 +346,10 @@ class Voucher(models.Model):
         ChartOfAccount, null=True, blank=True, on_delete=models.PROTECT, related_name='+',
         help_text='Payment: the payable/expense account being debited. Expense: the expense account.',
     )
+    warehouse = models.ForeignKey(
+        'warehouses.Warehouse', null=True, blank=True, on_delete=models.PROTECT, related_name='vouchers',
+        help_text='Branch the expense / payment belongs to (outstation DMs enter their own; Abdul Mueed, 22 Dec 2026).',
+    )
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_DRAFT)
     journal_entry = models.OneToOneField(JournalEntry, null=True, blank=True, on_delete=models.SET_NULL, related_name='voucher')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)

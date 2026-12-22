@@ -66,13 +66,15 @@ class VoucherSerializer(serializers.ModelSerializer):
     party_name = serializers.CharField(source='party.name', read_only=True)
     debit_account_code = serializers.CharField(source='debit_account.code', read_only=True)
     journal_entry_id = serializers.IntegerField(source='journal_entry.id', read_only=True)
+    warehouse_name = serializers.CharField(source='warehouse.name', read_only=True)
+    debit_account_name = serializers.CharField(source='debit_account.name', read_only=True)
 
     class Meta:
         model = Voucher
         fields = [
             'id', 'voucher_number', 'voucher_type', 'date', 'narration',
             'party', 'party_name', 'payment_mode', 'amount',
-            'debit_account', 'debit_account_code', 'status',
+            'debit_account', 'debit_account_code', 'debit_account_name', 'warehouse', 'warehouse_name', 'status',
             'journal_entry_id', 'created_by', 'created_at', 'lines',
         ]
         read_only_fields = ['status', 'created_by']

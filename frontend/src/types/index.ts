@@ -201,6 +201,9 @@ export interface Voucher {
   amount: string | null
   debit_account: number | null
   debit_account_code: string
+  debit_account_name?: string
+  warehouse: number | null
+  warehouse_name?: string
   status: 'DRAFT' | 'POSTED'
   journal_entry_id: number | null
   lines: VoucherLine[]

@@ -40,7 +40,7 @@ from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.models import ChartOfAccount, JournalEntry, Party
+from accounting.models import AccountGroup, ChartOfAccount, JournalEntry, Party
 from catalog.models import Channel
 from distribution.models import ActualSale, SalesTarget
 from hr.models import Employee
@@ -57,6 +57,18 @@ PAYROLL_ITEMS = {'staff salary'}
 
 def norm(name):
     return re.sub(r'[^a-z]', '', str(name or '').lower())
+
+
+# Same head spelt two ways across their monthly sheets.
+HEAD_ALIASES = {'gymkana': 'gymkhana'}
+# Items too generic to name an account on their own (prefixed with their section).
+GENERIC_ITEMS = {'others', 'other'}
+EXPENSE_HEAD_CODE_START = 6000
+
+
+def head_key(section, item):
+    item = HEAD_ALIASES.get(norm(item), norm(item))
+    return (norm(section), item) if item in GENERIC_ITEMS else ('', item)
 
 
 # -- reading their files ------------------------------------------------------------
@@ -87,11 +99,13 @@ def read_targets(path):
     return rows
 
 
-def read_expenses(path):
-    """Their monthly Expences sheet: section rows (A, B, ...), item rows with one column per day."""
+def read_expenses(path, sheet=None):
+    """Their monthly Expences sheet: section rows (A, B, ...), item rows with one column per day.
+    `sheet` picks a month's tab in their yearly workbook (EXPNESS 2026.xlsx: JAN ... DEC)."""
     import openpyxl
 
-    ws = openpyxl.load_workbook(path, data_only=True).worksheets[0]
+    wb = openpyxl.load_workbook(path, data_only=True)
+    ws = wb[sheet] if sheet else wb.worksheets[0]
     day_cols, section, out = None, '', []
     for values in ws.iter_rows(values_only=True):
         cells = list(values)
@@ -479,14 +493,56 @@ class UpdateApplier:
         self.result['targets'] = {'matched': matched, 'unmatched': unmatched, 'discontinued': skipped_inactive}
 
     def _expenses(self):
-        exp = self.u.get('expenses')
-        if not exp:
+        months = self.u.get('expenses')
+        if not months:
             return
+        months = months if isinstance(months, list) else [months]
+        heads = self._expense_heads([row for m in months for row in m['rows']])
+        for exp in months:
+            self._expense_month(exp, heads)
+
+    def _expense_heads(self, rows):
+        """
+        One expense account per head on their register (grouped by its section), so expense
+        vouchers and the expense register use their own heads (Hamza / Abdul Mueed, 22 Dec 2026).
+        Staff salary (payroll) and owner rows are left out. {head_key: account}
+        """
+        parent = AccountGroup.objects.filter(name='Expenses', parent__isnull=True).first()
+        general = ChartOfAccount.get(ChartOfAccount.GENERAL_EXPENSE)
+        by_name = {norm(a.name): a for a in ChartOfAccount.objects.filter(account_type=ChartOfAccount.TYPE_EXPENSE)}
+        skip = {norm(i) for i in PAYROLL_ITEMS | DRAWINGS_ITEMS} | set(self._expense_accounts())
+        out, created = {}, 0
+        for row in rows:
+            if row['section'] == 'Owner' or norm(row['item']) in skip:
+                continue
+            key = head_key(row['section'], row['item'])
+            if key in out:
+                continue
+            item = row['item'].strip()
+            name = f"{row['section'].strip()} - {item.title()}" if key[0] else item
+            account = by_name.get(norm(name))
+            if account is None:
+                group, _ = AccountGroup.objects.get_or_create(name=row['section'].strip(), parent=parent)
+                code = EXPENSE_HEAD_CODE_START
+                while ChartOfAccount.objects.filter(code=str(code)).exists():
+                    code += 1
+                account = ChartOfAccount.objects.create(
+                    code=str(code), name=name, account_type=ChartOfAccount.TYPE_EXPENSE,
+                    group=group or general.group)
+                by_name[norm(name)] = account
+                created += 1
+            out[key] = account
+        if created:
+            self.log(f'Expense heads: {created} accounts added from their register')
+        return out
+
+    def _expense_month(self, exp, heads):
         year, month = map(int, exp['month'].split('-'))
         reference = f'EXP-{year}{month:02d}'
         special = self._expense_accounts()
         if JournalEntry.objects.filter(reference=reference).exists():
             self._reclassify(reference, special)
+            self._reclassify_heads(reference, heads)
             self.log(f'Expenses for {exp["month"]} already posted.')
             return
         # Their real figures replace the seeded estimates: reverse the seeded entries.
@@ -507,7 +563,8 @@ class UpdateApplier:
                 totals['payroll_skipped'] += amount
                 continue
             drawings = item in special or item in {norm(i) for i in DRAWINGS_ITEMS}
-            account = special.get(item) or (ChartOfAccount.OWNER_EQUITY if drawings else ChartOfAccount.GENERAL_EXPENSE)
+            account = special.get(item) or (ChartOfAccount.OWNER_EQUITY if drawings else (
+                heads.get(head_key(row['section'], row['item'])) or ChartOfAccount.GENERAL_EXPENSE))
             totals['drawings' if drawings else 'expense'] += amount
             JournalEntry.create_posted(
                 source=JournalEntry.SOURCE_VOUCHER,
@@ -519,7 +576,30 @@ class UpdateApplier:
         self.log(f'Expenses {exp["month"]}: Rs {totals["expense"]:,.0f} running costs, '
                  f'Rs {totals["drawings"]:,.0f} owner drawings; staff salary Rs {totals["payroll_skipped"]:,.0f} '
                  'left to payroll.')
-        self.result['expenses'] = {k: str(v) for k, v in totals.items()}
+        self.result.setdefault('expenses', {})[exp['month']] = {k: str(v) for k, v in totals.items()}
+
+    def _reclassify_heads(self, reference, heads):
+        """Move a month posted to General Expense onto their heads (append-only, once per entry)."""
+        general = ChartOfAccount.get(ChartOfAccount.GENERAL_EXPENSE)
+        moved = 0
+        for entry in JournalEntry.objects.filter(reference=reference).prefetch_related('lines__account'):
+            debit = next((line for line in entry.lines.all() if line.debit), None)
+            if debit is None or debit.account_id != general.id or ': ' not in entry.narration:
+                continue
+            section, item = entry.narration.split(': ', 1)
+            target = heads.get(head_key(section, item.split(' - ')[0]))
+            marker = f'Reclass of entry #{entry.id}'
+            if target is None or JournalEntry.objects.filter(
+                    reference=f'{reference}-HEADS', narration__startswith=marker).exists():
+                continue
+            JournalEntry.create_posted(
+                source=JournalEntry.SOURCE_VOUCHER, date=entry.date, reference=f'{reference}-HEADS',
+                narration=f'{marker}: {entry.narration} -> {target.name}', created_by=self.owner,
+                lines=[{'account': target, 'debit': debit.debit}, {'account': general, 'credit': debit.debit}],
+            )
+            moved += 1
+        if moved:
+            self.log(f'{reference}: {moved} lines moved from General Expense to their expense heads')
 
     def _narration(self, row, drawings):
         label = self.u.get('expense_labels', {}).get(row['item'])

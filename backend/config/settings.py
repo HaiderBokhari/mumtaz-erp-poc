@@ -184,6 +184,9 @@ ROLE_DR = 'Distribution Representative'
 # Read-only login to show PTC representatives the system: BIZOM (company book) figures only
 # (owner, 21 Dec 2026). Limited server-side to accounts.ptc_view.ALLOWED.
 ROLE_PTC_VIEW = 'PTC View'
+# Sargodha's accountant: enters and checks expenses / vouchers for every branch, while an
+# outstation DM enters only their own branch's (Abdul Mueed, 22 Dec 2026).
+ROLE_ACCOUNTANT = 'Accountant'
 
 ALL_ROLES = [
     ROLE_OWNER,
@@ -193,4 +196,5 @@ ALL_ROLES = [
     ROLE_WAREHOUSE_STAFF,
     ROLE_DR,
     ROLE_PTC_VIEW,
+    ROLE_ACCOUNTANT,
 ]

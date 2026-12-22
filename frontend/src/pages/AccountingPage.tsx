@@ -2,17 +2,39 @@ import { useEffect, useState, type FormEvent } from 'react'
 import api from '../api/client'
 import type {
   AgedRow, BalanceSheet, CashflowStatement, ChartOfAccount, IncomeStatement,
-  Paginated, Party, PartyLedger, Voucher,
+  Paginated, Party, PartyLedger, Voucher, Warehouse,
 } from '../types'
+import { useAuth } from '../context/AuthContext'
 import { formatMoney } from '../utils/format'
 import ExcelButton from '../components/ExcelButton'
 
-type Tab = 'parties' | 'vouchers' | 'statements'
+type Tab = 'parties' | 'vouchers' | 'expenses' | 'statements'
+
+const ACCOUNTANT_ROLE = 'Accountant'
+
+/** Branches expenses are entered for (not the Madam adjusted-stock godown). */
+function useBranches() {
+  const [branches, setBranches] = useState<Warehouse[]>([])
+  useEffect(() => {
+    api.get<Paginated<Warehouse> | Warehouse[]>('warehouses/', { params: { page_size: 100 } })
+      .then((res) => setBranches((Array.isArray(res.data) ? res.data : res.data.results).filter((w) => w.code !== 'SGD-ADJ')))
+      .catch(() => setBranches([]))
+  }, [])
+  return branches
+}
+
+/** The branch a user is limited to (outstation DM), or null when they see every branch (owner, accountant). */
+function useBranchLock(): number | null {
+  const { me } = useAuth()
+  if (!me || me.is_superuser || me.roles.includes(ACCOUNTANT_ROLE)) return null
+  return me.profile?.warehouse ?? null
+}
 
 const VOUCHER_TYPES: Voucher['voucher_type'][] = ['PAYMENT', 'EXPENSE', 'JOURNAL']
 
 export default function AccountingPage() {
-  const [tab, setTab] = useState<Tab>('parties')
+  const { me } = useAuth()
+  const [tab, setTab] = useState<Tab>(me?.roles.includes(ACCOUNTANT_ROLE) ? 'expenses' : 'parties')
 
   return (
     <div className="space-y-6">
@@ -22,19 +44,20 @@ export default function AccountingPage() {
       </div>
 
       <div className="flex gap-2 no-print">
-        {(['parties', 'vouchers', 'statements'] as Tab[]).map((t) => (
+        {(['parties', 'vouchers', 'expenses', 'statements'] as Tab[]).map((t) => (
           <button
             key={t}
             className={tab === t ? 'btn-primary' : 'btn-secondary'}
             onClick={() => setTab(t)}
           >
-            {t === 'parties' ? 'Parties & Ledgers' : t === 'vouchers' ? 'Vouchers' : 'Financial Statements'}
+            {t === 'parties' ? 'Parties & Ledgers' : t === 'vouchers' ? 'Vouchers' : t === 'expenses' ? 'Expense register' : 'Financial Statements'}
           </button>
         ))}
       </div>
 
       {tab === 'parties' && <PartiesTab />}
       {tab === 'vouchers' && <VouchersTab />}
+      {tab === 'expenses' && <ExpenseRegisterTab />}
       {tab === 'statements' && <StatementsTab />}
     </div>
   )
@@ -191,15 +214,21 @@ function VouchersTab() {
   ])
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState<number | null>(null)
+  const branches = useBranches()
+  const lock = useBranchLock()
+  const [branch, setBranch] = useState('')
+  const [voucherDate, setVoucherDate] = useState(new Date().toISOString().slice(0, 10))
+  const [listBranch, setListBranch] = useState('')
 
   function loadVouchers() {
-    api.get<Paginated<Voucher> | Voucher[]>('accounting/vouchers/', { params: { page_size: 100 } })
+    api.get<Paginated<Voucher> | Voucher[]>('accounting/vouchers/', { params: { page_size: 200, warehouse: listBranch || undefined } })
       .then((res) => setVouchers(Array.isArray(res.data) ? res.data : res.data.results))
   }
 
+  useEffect(loadVouchers, [listBranch])
+
   useEffect(() => {
-    loadVouchers()
-    api.get<Paginated<ChartOfAccount> | ChartOfAccount[]>('accounting/chart-of-accounts/', { params: { page_size: 100 } })
+    api.get<Paginated<ChartOfAccount> | ChartOfAccount[]>('accounting/chart-of-accounts/', { params: { page_size: 500 } })
       .then((res) => setAccounts(Array.isArray(res.data) ? res.data : res.data.results))
     api.get<Paginated<Party> | Party[]>('accounting/parties/', { params: { page_size: 500 } })
       .then((res) => setParties(Array.isArray(res.data) ? res.data : res.data.results))
@@ -233,6 +262,8 @@ function VouchersTab() {
       await api.post('accounting/vouchers/', {
         voucher_type: voucherType,
         narration,
+        date: voucherDate,
+        warehouse: lock ?? (branch ? Number(branch) : null),
         amount: voucherType === 'JOURNAL' ? null : amount,
         payment_mode: voucherType === 'JOURNAL' ? '' : paymentMode,
         debit_account: voucherType === 'JOURNAL' ? null : (debitAccount ? Number(debitAccount) : null),
@@ -267,12 +298,19 @@ function VouchersTab() {
     }
   }
 
-  const expenseAccounts = accounts.filter((a) => a.account_type === 'EXPENSE')
+  const expenseAccounts = accounts.filter((a) => a.account_type === 'EXPENSE' && !['5000', '5100'].includes(a.code))
+  const expenseGroups = [...new Set(expenseAccounts.map((a) => a.group_name || 'Other'))]
   const payableAccounts = accounts.filter((a) => ['LIABILITY', 'ASSET'].includes(a.account_type))
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-end no-print">
+      <div className="flex justify-between gap-3 no-print">
+        {lock === null ? (
+          <select className="input w-56" value={listBranch} onChange={(e) => setListBranch(e.target.value)}>
+            <option value="">All branches</option>
+            {branches.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+        ) : <div className="text-sm text-slate-500 self-center">Your branch's vouchers only.</div>}
         <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
           {showForm ? 'Cancel' : '+ New Voucher'}
         </button>
@@ -281,6 +319,12 @@ function VouchersTab() {
       {showForm && (
         <form onSubmit={handleCreate} className="card p-4 space-y-4 no-print">
           <div className="grid grid-cols-3 gap-3">
+            <input className="input" type="date" value={voucherDate} onChange={(e) => setVoucherDate(e.target.value)} required />
+            <select className="input" value={lock ?? branch} disabled={lock !== null} onChange={(e) => setBranch(e.target.value)}>
+              {lock === null && <option value="">Sargodha (head office)</option>}
+              {branches.filter((w) => lock === null ? !w.is_head_office : w.id === lock).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+            <div />
             <select className="input" value={voucherType} onChange={(e) => setVoucherType(e.target.value as Voucher['voucher_type'])}>
               {VOUCHER_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
             </select>
@@ -293,13 +337,17 @@ function VouchersTab() {
             <div className="grid grid-cols-3 gap-3">
               <select className="input" value={paymentMode} onChange={(e) => setPaymentMode(e.target.value as 'CASH' | 'BANK')}>
                 <option value="CASH">Cash</option>
-                <option value="BANK">Bank</option>
+                <option value="BANK">Bank / online</option>
               </select>
               <select className="input" value={debitAccount} onChange={(e) => setDebitAccount(e.target.value)} required>
-                <option value="">{voucherType === 'EXPENSE' ? 'Expense account...' : 'Payable/debit account...'}</option>
-                {(voucherType === 'EXPENSE' ? expenseAccounts : payableAccounts).map((a) => (
-                  <option key={a.id} value={a.id}>{a.code} - {a.name}</option>
-                ))}
+                <option value="">{voucherType === 'EXPENSE' ? 'Expense head...' : 'Payable/debit account...'}</option>
+                {voucherType === 'EXPENSE'
+                  ? expenseGroups.map((g) => (
+                    <optgroup key={g} label={g}>
+                      {expenseAccounts.filter((a) => (a.group_name || 'Other') === g).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                    </optgroup>
+                  ))
+                  : payableAccounts.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
               </select>
               <select className="input" value={party} onChange={(e) => setParty(e.target.value)}>
                 <option value="">No party</option>
@@ -339,17 +387,20 @@ function VouchersTab() {
       <div className="card overflow-x-auto">
         <table className="data-table">
           <thead>
-            <tr><th>Voucher #</th><th>Type</th><th>Date</th><th>Narration</th><th className="text-right">Amount</th><th>Status</th><th></th></tr>
+            <tr><th>Voucher #</th><th>Type</th><th>Date</th><th>Branch</th><th>Head / account</th><th>Narration</th><th>Mode</th><th className="text-right">Amount</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             {vouchers.length === 0 ? (
-              <tr><td colSpan={7} className="text-center text-slate-400 py-6">No vouchers yet.</td></tr>
+              <tr><td colSpan={10} className="text-center text-slate-400 py-6">No vouchers yet.</td></tr>
             ) : vouchers.map((v) => (
               <tr key={v.id}>
                 <td className="font-mono text-xs">{v.voucher_number}</td>
                 <td>{v.voucher_type}</td>
                 <td>{v.date}</td>
+                <td>{v.warehouse_name || '—'}</td>
+                <td>{v.debit_account_name || '—'}</td>
                 <td>{v.narration}</td>
+                <td>{v.payment_mode === 'BANK' ? 'Bank / online' : v.payment_mode === 'CASH' ? 'Cash' : '—'}</td>
                 <td className="text-right">{v.amount ? `Rs ${formatMoney(v.amount)}` : '—'}</td>
                 <td>
                   <span className={`badge ${v.status === 'POSTED' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{v.status}</span>
@@ -364,6 +415,100 @@ function VouchersTab() {
           </tbody>
         </table>
       </div>
+    </div>
+  )
+}
+
+// -- Expense register ---------------------------------------------------------
+
+type RegisterRow = { code: string; name: string; total: string; days: Record<string, string> }
+type Register = { month: string; days: number; branch_locked: boolean; sections: { name: string; rows: RegisterRow[] }[] }
+
+/** Their monthly expense register (EXPNESS sheet): heads by section, one column per day. */
+function ExpenseRegisterTab() {
+  const branches = useBranches()
+  const lock = useBranchLock()
+  const [month, setMonth] = useState(new Date().toISOString().slice(0, 7))
+  const [branch, setBranch] = useState('')
+  const [data, setData] = useState<Register | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    setError('')
+    api.get<Register>('accounting/expense-register/', { params: { month, warehouse: branch || undefined } })
+      .then((r) => setData(r.data))
+      .catch(() => { setData(null); setError('Could not load the expense register.') })
+  }, [month, branch])
+
+  const days = Array.from({ length: data?.days ?? 0 }, (_, i) => String(i + 1))
+  const n = (v?: string) => (v ? Number(v) : 0)
+  const fmt = (v: number) => (v ? v.toLocaleString('en-PK', { maximumFractionDigits: 0 }) : '')
+  const business = (data?.sections ?? []).filter((s) => s.name !== 'Owner drawings')
+  const dayTotal = (secs: typeof business, d: string) => secs.reduce((a, s) => a + s.rows.reduce((b, r) => b + n(r.days[d]), 0), 0)
+  const grand = business.reduce((a, s) => a + s.rows.reduce((b, r) => b + n(r.total), 0), 0)
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3 no-print">
+        <input className="input w-44" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
+        {lock === null ? (
+          <select className="input w-56" value={branch} onChange={(e) => setBranch(e.target.value)}>
+            <option value="">All branches</option>
+            {branches.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+        ) : <span className="text-sm text-slate-500">{branches.find((w) => w.id === lock)?.name ?? 'Your branch'} only</span>}
+        <ExcelButton filename={`Expenses ${month}`} />
+      </div>
+      <p className="text-sm text-slate-500">
+        Posted expense vouchers by head and day, in your expense sheet's layout. Expenses loaded from your
+        register and salaries from payroll count under Sargodha. Draft vouchers are not included until posted.
+      </p>
+      {error && <div className="text-sm text-red-600">{error}</div>}
+      {data && (
+        <div className="card overflow-x-auto">
+          <table className="data-table text-xs whitespace-nowrap">
+            <thead>
+              <tr>
+                <th className="sticky left-0 bg-white">Head</th>
+                {days.map((d) => <th key={d} className="text-right">{d}</th>)}
+                <th className="text-right">Total</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.sections.length === 0 && (
+                <tr><td colSpan={days.length + 2} className="text-center text-slate-400 py-6">No expenses posted for this month.</td></tr>
+              )}
+              {data.sections.map((s) => {
+                const total = s.rows.reduce((a, r) => a + n(r.total), 0)
+                return [
+                  <tr key={s.name} className="bg-slate-50">
+                    <td colSpan={days.length + 2} className="font-semibold sticky left-0">{s.name}</td>
+                  </tr>,
+                  ...s.rows.map((r) => (
+                    <tr key={r.code}>
+                      <td className="sticky left-0 bg-white pl-4">{r.name}</td>
+                      {days.map((d) => <td key={d} className="text-right">{fmt(n(r.days[d]))}</td>)}
+                      <td className="text-right font-medium">{fmt(n(r.total))}</td>
+                    </tr>
+                  )),
+                  <tr key={s.name + '-t'} className="font-medium">
+                    <td className="sticky left-0 bg-white pl-4">Total</td>
+                    {days.map((d) => <td key={d} className="text-right">{fmt(dayTotal([s], d))}</td>)}
+                    <td className="text-right">{fmt(total)}</td>
+                  </tr>,
+                ]
+              })}
+              {business.length > 0 && (
+                <tr className="font-semibold bg-slate-100">
+                  <td className="sticky left-0 bg-slate-100">Grand total (business expenses)</td>
+                  {days.map((d) => <td key={d} className="text-right">{fmt(dayTotal(business, d))}</td>)}
+                  <td className="text-right">{fmt(grand)}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

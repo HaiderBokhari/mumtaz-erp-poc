@@ -88,6 +88,14 @@ ROLE_MODEL_PERMISSIONS = {
         ('purchasing', 'purchaseorder'): 'view',
         ('warehouses', 'warehouse'): 'view',
     },
+    # Enters expenses (cash or online) for every branch and cross-checks the outstations'.
+    settings.ROLE_ACCOUNTANT: {
+        ('accounting', 'party'): 'all', ('accounting', 'voucher'): 'all',
+        ('accounting', 'chartofaccount'): {'add', 'change', 'view'}, ('accounting', 'accountgroup'): 'view',
+        ('accounting', 'journalentry'): 'view',
+        ('distribution', 'drsettlement'): 'view',
+        ('warehouses', 'warehouse'): 'view',
+    },
     # Owner is created as a Django superuser (bypasses permission checks entirely)
     # so it intentionally has no explicit grants here.
 }

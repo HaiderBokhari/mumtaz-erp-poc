@@ -47,9 +47,10 @@ class Command(BaseCommand):
         for spec in manual.get('targets', []):
             rows = read_targets(os.path.join(opts['source'], spec['file']))
             updates['targets'] = {'months': spec['months'], 'rows': rows}
-        for spec in manual.get('expenses', []):
-            rows = read_expenses(os.path.join(opts['source'], spec['file']))
-            updates['expenses'] = {'month': spec['month'], 'rows': rows}
+        updates['expenses'] = [
+            {'month': spec['month'], 'rows': read_expenses(os.path.join(opts['source'], spec['file']), spec.get('sheet'))}
+            for spec in manual.get('expenses', [])
+        ]
         if opts.get('bundle'):
             with gzip.open(opts['bundle'], 'rt', encoding='utf-8') as fh:
                 bundle = json.load(fh)
@@ -58,5 +59,5 @@ class Command(BaseCommand):
             json.dump(updates, fh)
         self.stdout.write(self.style.SUCCESS(
             f"Wrote {opts['out']}: {len(updates.get('targets', {}).get('rows', []))} target rows, "
-            f"{len(updates.get('expenses', {}).get('rows', []))} expense lines."
+            f"{sum(len(m['rows']) for m in updates['expenses'])} expense lines."
         ))

@@ -1,9 +1,17 @@
 from decimal import Decimal
 
-from django.db.models import Sum
+import calendar
+import datetime
+from collections import defaultdict
+
+from django.conf import settings
+from django.db.models import Q, Sum
 from django.utils import timezone
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.views import APIView
 from rest_framework.response import Response
 
 from accounts.permissions import RolePermission
@@ -141,18 +149,53 @@ class PartyViewSet(viewsets.ModelViewSet):
         return Response([r for r in rows if r])
 
 
+def branch_scope(user):
+    """
+    The one branch (warehouse id) a user's vouchers are limited to, or None for every branch.
+    Abdul Mueed, 22 Dec 2026: Sargodha's accountant handles all expenses and cross-checks the
+    outstations; at an outstation the DM enters that branch's. So the owner and the
+    Accountant see every branch, and anyone else with a branch on their profile sees theirs.
+    """
+    if user.is_superuser or user.groups.filter(name=settings.ROLE_ACCOUNTANT).exists():
+        return None
+    profile = getattr(user, 'profile', None)
+    return getattr(profile, 'warehouse_id', None)
+
+
+def _head_office_id():
+    from warehouses.models import Warehouse
+    return Warehouse.objects.filter(is_head_office=True).values_list('id', flat=True).first()
+
+
 class VoucherViewSet(viewsets.ModelViewSet):
     """Payment / journal / expense vouchers (requirement doc, Accounts #3, #8, #9)."""
-    queryset = Voucher.objects.select_related('party', 'debit_account', 'journal_entry').prefetch_related('lines')
+    queryset = Voucher.objects.select_related('party', 'debit_account', 'journal_entry', 'warehouse').prefetch_related('lines')
     serializer_class = VoucherSerializer
     permission_classes = [RolePermission]
-    filterset_fields = ['voucher_type', 'status', 'party']
+    filterset_fields = ['voucher_type', 'status', 'party', 'warehouse']
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        scope = branch_scope(self.request.user)
+        return qs if scope is None else qs.filter(warehouse_id=scope)
+
+    def _branch(self, serializer):
+        scope = branch_scope(self.request.user)
+        chosen = serializer.validated_data.get('warehouse')
+        if scope is not None:
+            if chosen is not None and chosen.id != scope:
+                raise PermissionDenied('You can only enter vouchers for your own branch.')
+            return scope
+        return chosen.id if chosen is not None else _head_office_id()
 
     def perform_create(self, serializer):
-        extra = {'created_by': self.request.user}
+        extra = {'created_by': self.request.user, 'warehouse_id': self._branch(serializer)}
         if not serializer.validated_data.get('voucher_number'):
             extra['voucher_number'] = _next_voucher_number(serializer.validated_data.get('voucher_type', 'JOURNAL'))
         serializer.save(**extra)
+
+    def perform_update(self, serializer):
+        serializer.save(warehouse_id=self._branch(serializer))
 
     @action(detail=True, methods=['post'])
     def post_voucher(self, request, pk=None):
@@ -271,4 +314,70 @@ class FinancialStatementsViewSet(viewsets.ViewSet):
             'date_from': date_from, 'date_to': date_to, 'opening_cash': opening_cash,
             'total_inflows': total_in, 'total_outflows': total_out,
             'closing_cash': opening_cash + total_in - total_out, 'by_source': list(by_source.values()),
+        })
+
+
+# Accounts that are not running costs: cost of goods sold and stock write-offs.
+NOT_EXPENSE_HEADS = {ChartOfAccount.COST_OF_GOODS_SOLD, ChartOfAccount.INVENTORY_ADJUSTMENTS}
+
+
+class ExpenseRegisterView(APIView):
+    """
+    Their monthly expense register (EXPNESS 2026.xlsx): expense heads grouped by section, one
+    column per day, for one branch or all. Expenses posted without a voucher (loaded from their
+    register, payroll) count under the head office. Owner drawings rows are shown to the owner only.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        if not (user.is_superuser or user.has_perm('accounting.view_voucher')):
+            raise PermissionDenied()
+        try:
+            year, month = map(int, request.query_params.get('month', '').split('-'))
+            start = datetime.date(year, month, 1)
+        except ValueError:
+            raise ValidationError({'month': 'Use YYYY-MM.'})
+        days = calendar.monthrange(year, month)[1]
+        end = start.replace(day=days)
+        scope = branch_scope(user)
+        wanted = request.query_params.get('warehouse') or ''
+        if scope is not None:
+            wanted = str(scope)
+        head_office = _head_office_id()
+
+        heads = Q(account__account_type=ChartOfAccount.TYPE_EXPENSE) & ~Q(account__code__in=NOT_EXPENSE_HEADS)
+        if user.is_superuser:
+            # Drawings taken through expense entries (their register's owner rows).
+            heads |= Q(account__account_type=ChartOfAccount.TYPE_EQUITY, entry__source=JournalEntry.SOURCE_VOUCHER)
+        lines = (JournalLine.objects.filter(heads, entry__date__range=(start, end))
+                 .select_related('account__group', 'entry__voucher'))
+        cells = defaultdict(lambda: defaultdict(Decimal))
+        accounts = {}
+        for line in lines:
+            voucher = getattr(line.entry, 'voucher', None)
+            branch = (voucher.warehouse_id if voucher and voucher.warehouse_id else head_office)
+            if wanted and str(branch) != wanted:
+                continue
+            amount = line.debit - line.credit
+            if amount:
+                cells[line.account_id][line.entry.date.day] += amount
+                accounts[line.account_id] = line.account
+        sections = defaultdict(list)
+        for acc_id, by_day in cells.items():
+            total = sum(by_day.values())
+            if not total:
+                continue
+            acc = accounts[acc_id]
+            section = 'Owner drawings' if acc.account_type == ChartOfAccount.TYPE_EQUITY else (
+                acc.group.name if acc.group and acc.group.parent_id else 'Other expenses')
+            sections[section].append({
+                'code': acc.code, 'name': acc.name, 'total': str(total),
+                'days': {d: str(v) for d, v in sorted(by_day.items()) if v},
+            })
+        order = sorted(sections, key=lambda k: (k == 'Owner drawings', min(r['code'] for r in sections[k])))
+        return Response({
+            'month': f'{year}-{month:02d}', 'days': days, 'branch_locked': scope is not None,
+            'warehouse': wanted, 'head_office': head_office,
+            'sections': [{'name': k, 'rows': sorted(sections[k], key=lambda r: r['code'])} for k in order],
         })
