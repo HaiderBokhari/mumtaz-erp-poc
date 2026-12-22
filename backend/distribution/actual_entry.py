@@ -37,6 +37,8 @@ SHEET_COLUMNS = [
     {'key': 'DHS', 'label': 'DH Switch', 'skus': ['Dunhill Switch 20HL']},
     {'key': 'JPGL', 'label': 'JPGL', 'skus': ['Gold Leaf Classic 20HL']},
     {'key': 'JPGLSP', 'label': 'JPGL Sp.', 'skus': ['Dunhill Special 20HL']},
+    # Hamza, 22 Dec 2026: Elite (CbPM Elite) gets its own column.
+    {'key': 'CE', 'label': 'Elite', 'skus': ['CbPM Elite']},
     {'key': 'JP', 'label': 'JP', 'skus': ['John Player 20HL Poly Pack']},
     {'key': 'CF', 'label': 'Capstan Filter', 'skus': ['Capstan Filter 20HL']},
     {'key': 'VELO', 'label': 'Velo', 'match': 'velo_other', 'default': 'VELO Polar Mint 10MG'},

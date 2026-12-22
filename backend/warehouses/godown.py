@@ -103,7 +103,15 @@ def dsr_columns(columns):
             sku_id, name = music[c['key']]
             out.append({'key': f'ME{sku_id}', 'label': f"{c['label']} Music", 'section': c['section'],
                         'group': c['group'], 'base': c['key'], 'bizom_name': name})
-    return out
+        if c['key'] == 'CBPM':
+            # Hamza, 22 Dec 2026: CbPMO LEP separately in the DSR, like Music Edition (merged with
+            # CbPMO in the Sale File since 2 Dec; moved here with Edit Closing DSR).
+            out.append({'key': 'CBPMLEP', 'label': 'CbPMO LEP', 'section': c['section'], 'group': c['group'],
+                        'base': 'CBPM', 'bizom_name': 'Capstan by Pall Mall Q2 LEP 20HL'})
+    # Hamza, 22 Dec 2026: the DSR's columns in BIZOM's closing order (each section on its own);
+    # anything BIZOM's list doesn't name keeps its place at the end.
+    rank = {o['key']: i for i, o in enumerate(bizom_closing_order({c['key'] for c in out})) if o['key']}
+    return sorted(out, key=lambda c: (rank.get(c['key'], len(BIZOM_CLOSING_ORDER)), out.index(c)))
 
 
 def _dsr_sign(row):
@@ -255,18 +263,19 @@ def day_sheet(day):
 
 
 # Hamza's BIZOM closing on hand, in the order BIZOM asks for it (22 Dec 2026). Cigarettes by
-# Sale File column, Velo by SKU code ('ME:' = that flavour's Music Edition column). None =
-# no Closing DSR column for it yet (named on screen, not guessed).
+# Sale File column (AY = Capstan Filter, SX = Gold Flake, Hamza 22 Dec), Velo by SKU code
+# ('ME:' = that flavour's Music Edition column). None = no Closing DSR column for it yet
+# (Lucky Strike: no SKU in the system yet; the other LEP packs).
 BIZOM_CLOSING_ORDER = [
     ('DUNHIL LITE', 'DHL'), ('DH SWISS', 'DHS'), ('DH SPL', 'JPGLSP'), ('JPGL', 'JPGL'), ('B&H', 'BH'),
-    ('ELITE', None), ('JP', 'JP'), ('AY', None), ('CBPMO', 'CBPM'), ('SX', None), ('EMBASSY', 'EMB'),
+    ('ELITE', 'CE'), ('JP', 'JP'), ('AY', 'CF'), ('CBPMO', 'CBPM'), ('SX', 'GF'), ('EMBASSY', 'EMB'),
     ('INTER', 'CI'), ('BF 10 MG', 'VELO-BF10M'), ('PM 10 MG', 'VELO-PM10M'), ('FL', 'VELO-FL10M'),
     ('ELACHI', 'VELO-RE10M'), ('TROPICE', 'VELO-TI10M'), ('WM', 'VELO-WW10M'), ('BF 14 MG', 'VELO-BF14M'),
     ('PM 14', 'VELO-PM14M'), ('Mango Flame 14MG', 'VELO-MF14M'), ('STROM 14 MG', 'VELO-PS14M'),
     ('GRAPE', 'VELO-GG10M'), ('PM 17', 'VELO-PM17M'), ('GRAPE 17', 'VELO-GG17M'), ('LUCKY BERRY', None),
     ('MINT', None), ('SELECT', 'CSEL'), ('bf 6', 'VELO-BF6MN15S'), ('pm 6', 'VELO-PM6MN15S'),
     ('perpmint 10 mg', 'VELO-FP10M'), ('b&h lep', None), ('jp lep', None), ('jpgl lep', None),
-    ('cbpmo lep', None), ('PM 10', 'ME:VELO-PM10M'), ('BF 10', 'ME:VELO-BF10M'),
+    ('cbpmo lep', 'CBPMLEP'), ('PM 10', 'ME:VELO-PM10M'), ('BF 10', 'ME:VELO-BF10M'),
     ('TROPICAL ICE', 'ME:VELO-TI10M'), ('WM', 'ME:VELO-WW10M'), ('GRAPE', 'ME:VELO-GG10M'),
     ('FL', 'ME:VELO-FL10M'), ('PM 6', 'ME:VELO-PM6MN15S'), ('BF 6', 'ME:VELO-BF6MN15S'),
     ('BF 4', 'VELO-BF4MN15S'),
@@ -536,6 +545,11 @@ def save_issues(day, values, user):
 REVIEW_CHANNELS = {'FMC': ['DD', 'VDD', 'WS', 'VWS', 'MANDI'], 'NC': ['DD', 'VDD']}
 
 
+def _review_channel(channel):
+    """Shop sale counts as DD in the review (Hamza, 22 Dec 2026)."""
+    return 'DD' if channel in ('SHOP', '', None) else channel
+
+
 def working_days(day):
     """Days of the month without Sundays: (in the month, up to and including the day)."""
     import calendar
@@ -562,12 +576,12 @@ def daily_review(day):
               .values('sku_id', 'channel_type').annotate(q=Sum('quantity_m'))):
         sec = section_of.get(sku_col[r['sku_id']])
         if sec in mtd:
-            mtd[sec][r['channel_type'] or 'DD'] += r['q']
+            mtd[sec][_review_channel(r['channel_type'])] += r['q']
     for r in (DSRCorrection.objects.filter(date__gte=first, date__lt=day, row__in=DSRCorrection.SALE_ROWS)
               .values('column', 'row').annotate(q=Sum('quantity_m'))):
         sec = section_of.get(r['column'])
         if sec in mtd:
-            mtd[sec][r['row']] += r['q']
+            mtd[sec][_review_channel(r['row'])] += r['q']
     targets = {(t.section, t.channel): t for t in DSRChannelTarget.objects.filter(year=day.year, month=day.month)}
     total, gone = working_days(day)
     return {

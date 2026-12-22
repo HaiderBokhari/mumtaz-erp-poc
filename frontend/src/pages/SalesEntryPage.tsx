@@ -892,7 +892,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         {message && <span className="text-sm text-emerald-700">{message}</span>}
       </div>
       <DailyReview date={date} refreshKey={refreshKey}
-        today={(sec, ch) => sum(allCols.filter((c) => c.section === sec).map((c) => fig(c.key, ch)))} />
+        today={(sec, ch) => sum(allCols.filter((c) => c.section === sec).map((c) => fig(c.key, ch) + (ch === 'DD' ? fig(c.key, 'SHOP') : 0)))} />
       {sections.map((sec) => {
         const saleNet = net(sec.cols, DSR_SALE_ROWS)
         const otherNet = net(sec.cols, ['OPENING', 'RECEIVED'])
@@ -958,7 +958,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         the sale file) to get the closing. The last two rows match it with the godown closing on Akhtar bhai&rsquo;s sheet; a
         difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
         (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). <b>Edit Closing DSR</b> corrects figures for the file given to
-        PTC (e.g. a BF 10 sale entered as PM 10), and moves Music Edition packs (purple columns) out of their normal flavour;
+        PTC (e.g. a BF 10 sale entered as PM 10), and moves Music Edition packs and CbPMO LEP (purple columns) out of their normal pack;
         corrected figures are shaded, with the figure before correction on hover. Corrections change only this DSR and its
         next-day opening, not the Sale File, stock or accounts. The godown difference counts each flavour together with its
         Music Edition.
@@ -1074,7 +1074,7 @@ function DailyReview({ date, refreshKey, today }: { date: string; refreshKey: st
         In M. MTD and SS Today are this Closing DSR&rsquo;s channel-wise sale (Sale File plus corrections). Working days leave out
         Sundays; Gone counts today. Target per day = target &divide; total days; balance target = target &minus; MTD; RRR = balance
         target &divide; balance days; +/− = SS Today &divide; RRR. ECD per day and the targets are entered each month (Edit targets / ECD).
-        Shop sale is not in this review.
+        Shop sale counts in DD.
       </p>
     </div>
   )
