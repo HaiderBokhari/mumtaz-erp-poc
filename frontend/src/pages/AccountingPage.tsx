@@ -11,13 +11,17 @@ import ExcelButton from '../components/ExcelButton'
 type Tab = 'parties' | 'vouchers' | 'expenses' | 'statements'
 
 const ACCOUNTANT_ROLE = 'Accountant'
+// Owner, 22 Dec 2026: the system is for Sargodha only for now; Bhalwal / Bhera come later.
+// Set true to offer the outstation branches on vouchers and the expense register again.
+const OUTSTATIONS_LIVE = false
 
 /** Branches expenses are entered for (not the Madam adjusted-stock godown). */
 function useBranches() {
   const [branches, setBranches] = useState<Warehouse[]>([])
   useEffect(() => {
     api.get<Paginated<Warehouse> | Warehouse[]>('warehouses/', { params: { page_size: 100 } })
-      .then((res) => setBranches((Array.isArray(res.data) ? res.data : res.data.results).filter((w) => w.code !== 'SGD-ADJ')))
+      .then((res) => setBranches((Array.isArray(res.data) ? res.data : res.data.results)
+        .filter((w) => w.code !== 'SGD-ADJ' && (OUTSTATIONS_LIVE || w.is_head_office))))
       .catch(() => setBranches([]))
   }, [])
   return branches
@@ -305,7 +309,7 @@ function VouchersTab() {
   return (
     <div className="space-y-6">
       <div className="flex justify-between gap-3 no-print">
-        {lock === null ? (
+        {!OUTSTATIONS_LIVE ? <div /> : lock === null ? (
           <select className="input w-56" value={listBranch} onChange={(e) => setListBranch(e.target.value)}>
             <option value="">All branches</option>
             {branches.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
@@ -320,10 +324,12 @@ function VouchersTab() {
         <form onSubmit={handleCreate} className="card p-4 space-y-4 no-print">
           <div className="grid grid-cols-3 gap-3">
             <input className="input" type="date" value={voucherDate} onChange={(e) => setVoucherDate(e.target.value)} required />
-            <select className="input" value={lock ?? branch} disabled={lock !== null} onChange={(e) => setBranch(e.target.value)}>
-              {lock === null && <option value="">Sargodha (head office)</option>}
-              {branches.filter((w) => lock === null ? !w.is_head_office : w.id === lock).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
+            {OUTSTATIONS_LIVE ? (
+              <select className="input" value={lock ?? branch} disabled={lock !== null} onChange={(e) => setBranch(e.target.value)}>
+                {lock === null && <option value="">Sargodha (head office)</option>}
+                {branches.filter((w) => lock === null ? !w.is_head_office : w.id === lock).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              </select>
+            ) : <div />}
             <div />
             <select className="input" value={voucherType} onChange={(e) => setVoucherType(e.target.value as Voucher['voucher_type'])}>
               {VOUCHER_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
@@ -387,17 +393,17 @@ function VouchersTab() {
       <div className="card overflow-x-auto">
         <table className="data-table">
           <thead>
-            <tr><th>Voucher #</th><th>Type</th><th>Date</th><th>Branch</th><th>Head / account</th><th>Narration</th><th>Mode</th><th className="text-right">Amount</th><th>Status</th><th></th></tr>
+            <tr><th>Voucher #</th><th>Type</th><th>Date</th>{OUTSTATIONS_LIVE && <th>Branch</th>}<th>Head / account</th><th>Narration</th><th>Mode</th><th className="text-right">Amount</th><th>Status</th><th></th></tr>
           </thead>
           <tbody>
             {vouchers.length === 0 ? (
-              <tr><td colSpan={10} className="text-center text-slate-400 py-6">No vouchers yet.</td></tr>
+              <tr><td colSpan={OUTSTATIONS_LIVE ? 10 : 9} className="text-center text-slate-400 py-6">No vouchers yet.</td></tr>
             ) : vouchers.map((v) => (
               <tr key={v.id}>
                 <td className="font-mono text-xs">{v.voucher_number}</td>
                 <td>{v.voucher_type}</td>
                 <td>{v.date}</td>
-                <td>{v.warehouse_name || '—'}</td>
+                {OUTSTATIONS_LIVE && <td>{v.warehouse_name || '—'}</td>}
                 <td>{v.debit_account_name || '—'}</td>
                 <td>{v.narration}</td>
                 <td>{v.payment_mode === 'BANK' ? 'Bank / online' : v.payment_mode === 'CASH' ? 'Cash' : '—'}</td>
@@ -451,7 +457,7 @@ function ExpenseRegisterTab() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3 no-print">
         <input className="input w-44" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
-        {lock === null ? (
+        {!OUTSTATIONS_LIVE ? null : lock === null ? (
           <select className="input w-56" value={branch} onChange={(e) => setBranch(e.target.value)}>
             <option value="">All branches</option>
             {branches.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
