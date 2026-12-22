@@ -15,6 +15,11 @@ What it applies (team answers, 23 Nov 2026):
   days pull down, e.g. Gold Leaf), fixing the rates loaded with the bundle.
 - Each DR's own sales channel (DD / VDD / MANDI / SHOP), and the channel
   tag on actual-sale rows that have none yet.
+- The distributor's own retailer rates for the Sale File (Hamza, 19 Dec 2026:
+  BIZOM-derived rates were a few paisa off his), on the DD / VDD price lists from
+  a date, with that period's saved sale rows repriced and the revenue difference
+  posted (append-only).
+- Channel targets and ECD per day for the Closing DSR's Daily Sales Review.
 - One month of real expenses from their Expences sheet, replacing the
   seeded running costs (the seeded entries are reversed, not deleted).
   Lines that are a family member's drawings rather than business costs go
@@ -167,7 +172,9 @@ class UpdateApplier:
         self._sku_aliases()
         self._depot_transfers()
         self._prices()
+        self._retail_rates()
         self._channels()
+        self._dsr_targets()
         self._targets()
         self._expenses()
         self.log('Client updates applied.')
@@ -339,6 +346,75 @@ class UpdateApplier:
                     fixed.append(f'{sku.bizom_name} / {channel.name}')
         self.log(f'Price list: {len(fixed)} rates corrected' + (f' ({", ".join(sorted({f.split(" / ")[0] for f in fixed}))})' if fixed else ''))
         self.result['prices_fixed'] = fixed
+
+    def _retail_rates(self):
+        """
+        {"effective_from": date, "rates": {BIZOM SKU name: Rs per M}} on the non-filer DD and
+        VDD price lists (Shop sale is priced like DD). Saved Sale File rows on those lists from
+        that date are repriced; the difference is posted as a sale / reversal per DR and day.
+        """
+        from catalog.models import SKU, ChannelPrice
+        from distribution.actual_entry import _post_value_delta, q2
+
+        spec = self.u.get('retail_rates') or {}
+        if not spec.get('rates'):
+            return
+        start = datetime.date.fromisoformat(spec['effective_from'])
+        skus = {s.bizom_name: s for s in SKU.objects.exclude(bizom_name='')}
+        unknown = sorted(n for n in spec['rates'] if n not in skus)
+        lists = list(Channel.objects.filter(filer_status=Channel.NON_FILER,
+                                            channel_type__in=[Channel.TYPE_DD, Channel.TYPE_VDD]))
+        new_rate = {}
+        set_count = 0
+        for name, raw in spec['rates'].items():
+            sku = skus.get(name)
+            if not sku:
+                continue
+            rate = Decimal(str(raw)).quantize(Decimal('0.01'))
+            for channel in lists:
+                new_rate[(channel.channel_type, sku.id)] = rate
+                row, created = ChannelPrice.objects.get_or_create(
+                    channel=channel, sku=sku, effective_from=start,
+                    defaults={'price': rate, 'changed_by': self.owner})
+                if not created and row.price != rate:
+                    row.price = rate
+                    row.save(update_fields=['price'])
+                set_count += 1
+        diffs = {}
+        repriced = 0
+        for sale in ActualSale.objects.filter(date__gte=start, channel_type__in=['DD', 'VDD', 'SHOP']).select_related('dr__profile'):
+            rate = new_rate.get(('DD' if sale.channel_type == 'SHOP' else sale.channel_type, sale.sku_id))
+            if rate is None or sale.unit_price == rate:
+                continue
+            key = (sale.dr_id, sale.date)
+            diffs[key] = diffs.get(key, D0) + sale.quantity_m * (rate - sale.unit_price)
+            sale.unit_price = rate
+            sale.save(update_fields=['unit_price'])
+            repriced += 1
+        drs = {u.id: u for u in User.objects.filter(id__in={k[0] for k in diffs}).select_related('profile')}
+        total = D0
+        for (dr_id, day), diff in sorted(diffs.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+            value = q2(diff)
+            if value:
+                dr = drs[dr_id]
+                _post_value_delta(dr, day, value, D0, f'ACT-{dr.profile.dr_code}-{day:%Y%m%d}-RATE', self.owner)
+                total += value
+        self.log(f'Retailer rates from {start}: {set_count} price-list rows set, {repriced} sale rows repriced '
+                 f'(revenue {total:+} Rs)' + (f'; not found: {", ".join(unknown)}' if unknown else ''))
+        self.result['retail_rates'] = {'set': set_count, 'repriced': repriced, 'revenue_change': str(total),
+                                       'unknown': unknown}
+
+    def _dsr_targets(self):
+        from warehouses.models import DSRChannelTarget
+
+        rows = self.u.get('dsr_targets') or []
+        for r in rows:
+            DSRChannelTarget.objects.update_or_create(
+                year=r['year'], month=r['month'], section=r['section'], channel=r['channel'],
+                defaults={'target_m': Decimal(str(r['target'])), 'ecd_per_day': Decimal(str(r['ecd'])),
+                          'updated_by': self.owner})
+        if rows:
+            self.log(f'Daily Sales Review: {len(rows)} channel targets set')
 
     def _channels(self):
         from accounts.models import UserProfile

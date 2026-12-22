@@ -766,18 +766,20 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
 }) {
   const [cells, setCells] = useState<Record<string, DsrCell> | null>(null)
   const [dsrCols, setDsrCols] = useState<DsrColumn[] | null>(null)
+  const [bizomOrder, setBizomOrder] = useState<{ label: string; key: string | null }[]>([])
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({})
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
-  const apply = (data: { cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[] }) => {
+  const apply = (data: { cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[]; bizom_closing_order?: { label: string; key: string | null }[] }) => {
     setCells(data.cells)
     setDsrCols(data.dsr_columns ?? null)
+    setBizomOrder(data.bizom_closing_order ?? [])
   }
   useEffect(() => {
     setError(''); setMessage(''); setEditing(false); setDrafts({})
-    api.get<{ cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[] }>('godown-sheet/', { params: { date } })
+    api.get<{ cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[]; bizom_closing_order?: { label: string; key: string | null }[] }>('godown-sheet/', { params: { date } })
       .then((res) => apply(res.data))
       .catch(() => setError('Could not load the closing figures.'))
   }, [date, refreshKey])
@@ -889,6 +891,8 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         {corrected > 0 && !editing && <span className="text-xs text-amber-800">{corrected} figure{corrected > 1 ? 's' : ''} corrected on this day (shaded).</span>}
         {message && <span className="text-sm text-emerald-700">{message}</span>}
       </div>
+      <DailyReview date={date} refreshKey={refreshKey}
+        today={(sec, ch) => sum(allCols.filter((c) => c.section === sec).map((c) => fig(c.key, ch)))} />
       {sections.map((sec) => {
         const saleNet = net(sec.cols, DSR_SALE_ROWS)
         const otherNet = net(sec.cols, ['OPENING', 'RECEIVED'])
@@ -946,6 +950,8 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
       </div>
         )
       })}
+      {bizomOrder.length > 0 && <BizomClosing date={date} order={bizomOrder}
+        closingM={(k) => dsrClosing(k)} outers={(k) => toPacks(k, dsrClosing(k))} />}
       <p className="text-xs text-slate-500">
         Hamza&rsquo;s running book: opening is yesterday&rsquo;s DSR closing; add PTC receiving, transfers and free stock
         from the Godown Sheet, less D&amp;D, short outers and the channel-wise sale from the sale file (the same totals as
@@ -957,6 +963,154 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         next-day opening, not the Sale File, stock or accounts. The godown difference counts each flavour together with its
         Music Edition.
       </p>
+    </div>
+  )
+}
+
+
+interface ReviewRow { channel: string; target: string; ecd: string; mtd_before: string }
+interface ReviewData { date: string; total_days: number; gone: number; sections: Record<string, ReviewRow[]> }
+const REVIEW_LABEL: Record<string, string> = { DD: 'DD', VDD: 'VDD', WS: 'UWS', VWS: 'VWS', MANDI: 'Mandi' }
+
+/**
+ * Hamza's Daily Sales Review (16-22 Dec 2026), on top of the Closing DSR: month target and ECD per
+ * day per channel (entered each month), MTD and SS Today from the Closing DSR itself (Sale File plus
+ * corrections, unsaved entries included), working days without Sundays.
+ */
+function DailyReview({ date, refreshKey, today }: { date: string; refreshKey: string; today: (sec: string, ch: string) => number }) {
+  const [data, setData] = useState<ReviewData | null>(null)
+  const [editing, setEditing] = useState(false)
+  const [drafts, setDrafts] = useState<Record<string, Record<string, { target?: string; ecd?: string }>>>({})
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    setErr(''); setEditing(false); setDrafts({})
+    api.get<ReviewData>('godown-sheet/daily-review/', { params: { date } }).then((r) => setData(r.data))
+      .catch(() => setErr('Could not load the Daily Sales Review.'))
+  }, [date, refreshKey])
+  if (!data) return err ? <div className="text-red-600 text-sm">{err}</div> : null
+  const balanceDays = data.total_days - data.gone
+  const f0 = (v: number) => (Number.isFinite(v) ? Math.round(v).toLocaleString('en-PK') : '')
+  const pct = (v: number) => (Number.isFinite(v) ? `${Math.round(v * 100)}%` : '')
+  const val = (sec: string, row: ReviewRow, k: 'target' | 'ecd') => drafts[sec]?.[row.channel]?.[k] ?? String(num(row[k]) || '')
+
+  async function save() {
+    setBusy(true); setErr('')
+    try {
+      const r = await api.post<ReviewData>('godown-sheet/daily-review/', { date, values: drafts })
+      setData(r.data); setDrafts({}); setEditing(false)
+    } catch (e: any) {
+      setErr(e?.response?.data?.detail ?? (e?.response?.status === 403 ? 'Your login cannot set targets.' : 'Could not save.'))
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="card p-3 space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <h3 className="font-semibold">Daily Sales Review · {new Date(`${date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</h3>
+        <span className="text-sm text-slate-600">Total days <b>{data.total_days}</b> · Gone <b>{data.gone}</b> · <b>{pct(data.gone / data.total_days)}</b> · Balance <b>{balanceDays}</b></span>
+        <div className="ml-auto flex items-center gap-2 no-print">
+          {!editing ? <button className="btn-secondary" onClick={() => setEditing(true)}>Edit targets / ECD</button> : <>
+            <button className="btn-primary" disabled={busy || !Object.keys(drafts).length} onClick={save}>{busy ? 'Saving...' : 'Save targets'}</button>
+            <button className="btn-secondary" onClick={() => { setEditing(false); setDrafts({}) }}>Cancel</button>
+          </>}
+          {err && <span className="text-sm text-red-600">{err}</span>}
+        </div>
+      </div>
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        {(['FMC', 'NC'] as const).map((sec) => {
+          const rows = data.sections[sec] ?? []
+          const calc = rows.map((r) => {
+            const target = num(val(sec, r, 'target')); const ecd = num(val(sec, r, 'ecd'))
+            const ss = today(sec, r.channel); const mtd = num(r.mtd_before) + ss
+            // No target entered for the channel: leave balance and RRR blank rather than negative.
+            const balance = target ? target - mtd : NaN; const rrr = target && balanceDays > 0 ? balance / balanceDays : NaN
+            return { r, target, ecd, perDay: target / data.total_days, mtd, balance, rrr, ss }
+          })
+          const t = calc.reduce((a, c) => ({ target: a.target + c.target, ecd: a.ecd + c.ecd, perDay: a.perDay + c.perDay, mtd: a.mtd + c.mtd, balance: a.balance + (Number.isFinite(c.balance) ? c.balance : 0), rrr: a.rrr + (Number.isFinite(c.rrr) ? c.rrr : 0), ss: a.ss + c.ss }),
+            { target: 0, ecd: 0, perDay: 0, mtd: 0, balance: 0, rrr: 0, ss: 0 })
+          if (!t.target) { t.balance = NaN; t.rrr = NaN }
+          const input = (r: ReviewRow, k: 'target' | 'ecd') => (
+            <input type="number" className="w-20 rounded border border-slate-200 px-1 py-0.5 text-right text-sm" value={val(sec, r, k)}
+              onChange={(e) => setDrafts((d) => ({ ...d, [sec]: { ...(d[sec] ?? {}), [r.channel]: { ...(d[sec]?.[r.channel] ?? {}), [k]: e.target.value } } }))} />
+          )
+          return (
+            <div key={sec} className="overflow-auto">
+              <div className="text-sm font-medium text-slate-600 mb-1">{sec === 'FMC' ? 'Cigarettes (FMC)' : 'Velo (NC)'} · SGD Local</div>
+              <table className="data-table text-sm">
+                <thead><tr>
+                  <th>Channel</th><th className="text-right">ECD per day</th><th className="text-right">Target</th>
+                  <th className="text-right">Target per day (start of month)</th><th className="text-right">MTD</th>
+                  <th className="text-right">Balance target</th><th className="text-right">RRR for balance days</th>
+                  <th className="text-right">SS Today</th><th className="text-right">+/− vs RRR</th>
+                </tr></thead>
+                <tbody>
+                  {calc.map((c) => (
+                    <tr key={c.r.channel}>
+                      <td>{REVIEW_LABEL[c.r.channel] ?? c.r.channel}</td>
+                      <td className="text-right">{editing ? input(c.r, 'ecd') : f0(c.ecd)}</td>
+                      <td className="text-right font-medium text-red-800">{editing ? input(c.r, 'target') : f0(c.target)}</td>
+                      <td className="text-right">{c.target ? f0(c.perDay) : ''}</td>
+                      <td className="text-right">{f0(c.mtd)}</td>
+                      <td className="text-right font-medium bg-amber-50">{f0(c.balance)}</td>
+                      <td className="text-right">{f0(c.rrr)}</td>
+                      <td className="text-right">{f0(c.ss)}</td>
+                      <td className={`text-right ${c.rrr > 0 && c.ss / c.rrr < 1 ? 'text-red-600' : 'text-emerald-700'}`}>{c.rrr > 0 ? pct(c.ss / c.rrr) : ''}</td>
+                    </tr>
+                  ))}
+                  <tr className="bg-slate-50 font-semibold">
+                    <td>Total SS</td><td className="text-right">{f0(t.ecd)}</td><td className="text-right">{f0(t.target)}</td>
+                    <td className="text-right">{f0(t.perDay)}</td><td className="text-right">{f0(t.mtd)}</td>
+                    <td className="text-right">{f0(t.balance)}</td><td className="text-right">{f0(t.rrr)}</td>
+                    <td className="text-right">{f0(t.ss)}</td><td className="text-right">{t.rrr > 0 ? pct(t.ss / t.rrr) : ''}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )
+        })}
+      </div>
+      <p className="text-xs text-slate-500">
+        In M. MTD and SS Today are this Closing DSR&rsquo;s channel-wise sale (Sale File plus corrections). Working days leave out
+        Sundays; Gone counts today. Target per day = target &divide; total days; balance target = target &minus; MTD; RRR = balance
+        target &divide; balance days; +/− = SS Today &divide; RRR. ECD per day and the targets are entered each month (Edit targets / ECD).
+        Shop sale is not in this review.
+      </p>
+    </div>
+  )
+}
+
+/**
+ * Closing on hand in the order BIZOM asks for it (Hamza, 22 Dec 2026), from this Closing DSR, so it
+ * can be read off while doing the BIZOM closing. Outers for cigarettes, blisters for Velo.
+ */
+function BizomClosing({ date, order, closingM, outers }: {
+  date: string; order: { label: string; key: string | null }[]; closingM: (k: string) => number; outers: (k: string) => number
+}) {
+  const fmt = (n: number) => (Math.abs(n) < 0.0005 ? '0' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
+  const missing = order.filter((o) => !o.key).map((o) => o.label)
+  return (
+    <div className="card p-3 space-y-2 max-w-xl">
+      <div className="flex items-center gap-2">
+        <h3 className="font-semibold">BIZOM closing on hand · {date}</h3>
+        <ExcelButton filename={`BIZOM closing ${date}`} className="btn-secondary ml-auto no-print" />
+      </div>
+      <table className="data-table text-sm">
+        <thead><tr><th>#</th><th>SKU (BIZOM order)</th><th className="text-right">Outers / blisters</th><th className="text-right">M</th></tr></thead>
+        <tbody>
+          {order.map((o, i) => (
+            <tr key={i} className={o.key ? '' : 'text-slate-400'}>
+              <td>{i + 1}</td>
+              <td>{o.label}</td>
+              <td className="text-right font-medium">{o.key ? fmt(outers(o.key)) : '—'}</td>
+              <td className="text-right">{o.key ? fmt(closingM(o.key)) : ''}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {missing.length > 0 && (
+        <p className="text-xs text-slate-500">Not in the Closing DSR yet: {missing.join(', ')}.</p>
+      )}
     </div>
   )
 }

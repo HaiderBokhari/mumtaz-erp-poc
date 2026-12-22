@@ -172,3 +172,63 @@ class DSRCorrectionView(APIView):
         except (ValueError, ArithmeticError) as exc:
             return Response({'detail': f'Could not save: {exc}'}, status=400)
         return Response({**day_sheet(day), 'saved': summary})
+
+
+class GodownIssueView(APIView):
+    """Kamran's DR-wise issuance / return (see godown.issue_sheet). GET ?date=; POST {date, values}."""
+    permission_classes = [GodownSheetPermission]
+
+    def get(self, request):
+        import datetime
+        from .godown import issue_sheet
+        try:
+            day = datetime.date.fromisoformat(request.query_params.get('date') or timezone.localdate().isoformat())
+        except ValueError:
+            return Response({'detail': 'date must be YYYY-MM-DD'}, status=400)
+        return Response(issue_sheet(day))
+
+    def post(self, request):
+        import datetime
+        from .godown import issue_sheet, save_issues
+        try:
+            day = datetime.date.fromisoformat(request.data.get('date') or '')
+            summary = save_issues(day, request.data.get('values'), request.user)
+        except (ValueError, ArithmeticError) as exc:
+            return Response({'detail': f'Could not save: {exc}'}, status=400)
+        return Response({**issue_sheet(day), 'saved': summary})
+
+
+class DailyReviewPermission(BasePermission):
+    """Read with the Closing DSR (godown viewers or sales-entry staff); setting targets needs the DSR right."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        if user.is_superuser or user.has_perm('distribution.change_actualsale'):
+            return True
+        return request.method in SAFE_METHODS and user.has_perm('warehouses.view_godownmovement')
+
+
+class DailyReviewView(APIView):
+    """Hamza's Daily Sales Review (see godown.daily_review). GET ?date=; POST {date, values} sets targets / ECD."""
+    permission_classes = [DailyReviewPermission]
+
+    def get(self, request):
+        import datetime
+        from .godown import daily_review
+        try:
+            day = datetime.date.fromisoformat(request.query_params.get('date') or timezone.localdate().isoformat())
+        except ValueError:
+            return Response({'detail': 'date must be YYYY-MM-DD'}, status=400)
+        return Response(daily_review(day))
+
+    def post(self, request):
+        import datetime
+        from .godown import daily_review, save_review_targets
+        try:
+            day = datetime.date.fromisoformat(request.data.get('date') or '')
+            save_review_targets(day, request.data.get('values'), request.user)
+        except (ValueError, ArithmeticError) as exc:
+            return Response({'detail': f'Could not save: {exc}'}, status=400)
+        return Response(daily_review(day))

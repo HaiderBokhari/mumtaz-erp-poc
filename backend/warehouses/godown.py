@@ -34,7 +34,8 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry, Party
 
-from .models import DSRCorrection, GodownCount, GodownMovement, StockLedgerEntry, Warehouse
+from .models import (DSRChannelTarget, DSRCorrection, GodownCount, GodownIssue, GodownMovement, StockLedgerEntry,
+                     Warehouse)
 
 D0 = Decimal('0')
 M = GodownMovement
@@ -180,11 +181,23 @@ def day_sheet(day):
         col = sku_col[r['sku_id']]
         by_group_sales[groups.get(r['dr_id'], 'dr')][col] += r['q']
         channel_sales[r['channel_type'] or 'DD'][col] += r['q']
+    # Kamran, 21 Dec 2026: issuance is what he enters DR-wise from the godown (GodownIssue);
+    # returns still come from Hamza's Sale File (DRIssuance). Both sides of each are kept
+    # so the sheet can show where the godown and the Sale File differ.
     for iss in DRIssuance.objects.filter(date=day):
         if groups.get(iss.dr_id, 'dr') != 'dr':
             continue
-        rows['issued'][iss.column] += iss.issued_m
+        rows['issued_salefile'][iss.column] += iss.issued_m
         rows['returned'][iss.column] += iss.returned_m
+    for iss in GodownIssue.objects.filter(date=day):
+        if groups.get(iss.dr_id, 'dr') != 'dr':
+            continue
+        rows['issued'][iss.column] += iss.issued_m
+        rows['returned_godown'][iss.column] += iss.returned_m
+    for col in set(rows['issued']) | set(rows['issued_salefile']):
+        rows['issue_difference'][col] = rows['issued'][col] - rows['issued_salefile'][col]
+    for col in set(rows['returned_godown']) | set(rows['returned']):
+        rows['return_difference'][col] = rows['returned_godown'][col] - rows['returned'][col]
     for col in set(by_group_sales['dr']) | set(rows['issued']) | set(rows['returned']):
         rows['direct_sales'][col] = by_group_sales['dr'][col] - (rows['issued'][col] - rows['returned'][col])
     rows['rtf'] = by_group_sales['rtf']
@@ -210,8 +223,9 @@ def day_sheet(day):
                           + sum((g(kind) for kind in KIND_EFFECT if kind not in REASON_KINDS), D0))
         cell = {key: str(rows[key][k]) for key in (
             'opening', 'po_received', 'other_transfers', 'other_adjustments', 'issued', 'returned',
-            'direct_sales', 'rtf', 'shop_sale', 'wholesale', 'mandi_pending_day', 'mandi_pending', 'dsr_opening',
-            *KIND_EFFECT)}
+            'direct_sales', 'rtf', 'shop_sale', 'wholesale', 'mandi_pending', 'mandi_ref_day', 'dsr_opening',
+            'issued_salefile', 'returned_godown', 'issue_difference', 'return_difference',
+            *KIND_EFFECT, *M.MEMO_KINDS)}
         cell['system_closing'] = str(system_closing)
         cell['closing'] = str(system_closing + reasons)
         if k in counts:
@@ -232,9 +246,47 @@ def day_sheet(day):
         'columns': [{x: c[x] for x in ('key', 'label', 'section', 'group')} for c in columns],
         'cells': out,
         'dsr_columns': dsr_cols,
-        'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT[k][0], 'reason': k in REASON_KINDS}
-                  for k, lbl in M.KIND_CHOICES],
+        'bizom_closing_order': bizom_closing_order({c['key'] for c in dsr_cols}),
+        'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT.get(k, (0,))[0], 'reason': k in REASON_KINDS,
+                   'memo': k in M.MEMO_KINDS} for k, lbl in M.KIND_CHOICES],
+        'has_godown_issue': GodownIssue.objects.filter(date=day).exists(),
     }
+
+
+
+# Hamza's BIZOM closing on hand, in the order BIZOM asks for it (22 Dec 2026). Cigarettes by
+# Sale File column, Velo by SKU code ('ME:' = that flavour's Music Edition column). None =
+# no Closing DSR column for it yet (named on screen, not guessed).
+BIZOM_CLOSING_ORDER = [
+    ('DUNHIL LITE', 'DHL'), ('DH SWISS', 'DHS'), ('DH SPL', 'JPGLSP'), ('JPGL', 'JPGL'), ('B&H', 'BH'),
+    ('ELITE', None), ('JP', 'JP'), ('AY', None), ('CBPMO', 'CBPM'), ('SX', None), ('EMBASSY', 'EMB'),
+    ('INTER', 'CI'), ('BF 10 MG', 'VELO-BF10M'), ('PM 10 MG', 'VELO-PM10M'), ('FL', 'VELO-FL10M'),
+    ('ELACHI', 'VELO-RE10M'), ('TROPICE', 'VELO-TI10M'), ('WM', 'VELO-WW10M'), ('BF 14 MG', 'VELO-BF14M'),
+    ('PM 14', 'VELO-PM14M'), ('Mango Flame 14MG', 'VELO-MF14M'), ('STROM 14 MG', 'VELO-PS14M'),
+    ('GRAPE', 'VELO-GG10M'), ('PM 17', 'VELO-PM17M'), ('GRAPE 17', 'VELO-GG17M'), ('LUCKY BERRY', None),
+    ('MINT', None), ('SELECT', 'CSEL'), ('bf 6', 'VELO-BF6MN15S'), ('pm 6', 'VELO-PM6MN15S'),
+    ('perpmint 10 mg', 'VELO-FP10M'), ('b&h lep', None), ('jp lep', None), ('jpgl lep', None),
+    ('cbpmo lep', None), ('PM 10', 'ME:VELO-PM10M'), ('BF 10', 'ME:VELO-BF10M'),
+    ('TROPICAL ICE', 'ME:VELO-TI10M'), ('WM', 'ME:VELO-WW10M'), ('GRAPE', 'ME:VELO-GG10M'),
+    ('FL', 'ME:VELO-FL10M'), ('PM 6', 'ME:VELO-PM6MN15S'), ('BF 6', 'ME:VELO-BF6MN15S'),
+    ('BF 4', 'VELO-BF4MN15S'),
+]
+
+
+def bizom_closing_order(keys):
+    """[{label, key}] with key the Closing DSR column (None when there is none)."""
+    from catalog.models import SKU
+
+    ids = dict(SKU.objects.filter(code__startswith='VELO-').values_list('code', 'id'))
+    out = []
+    for label, ref in BIZOM_CLOSING_ORDER:
+        key = ref
+        if ref and ref.startswith('ME:'):
+            key = f"ME{ids.get(ref[3:])}"
+        elif ref and ref.startswith('VELO-'):
+            key = f"V{ids.get(ref)}"
+        out.append({'label': label, 'key': key if key in keys else None})
+    return out
 
 
 # Godown-sheet lines that count on the Closing DSR besides sales: receipts, free stock,
@@ -277,28 +329,28 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
 
 def _mandi_pending(day, sku_col, rows):
     """
-    Mandi pending (Kamran, 11 Dec 2026): what the mandi device sold physically
-    less what was entered as mandi sale in BIZOM. Sold 2 and BIZOM 1 -> +1;
-    next day sold 1 and BIZOM 3 -> -2 for the day, -1 balance. A memo line, like
-    the Madam adjustment: it does not change the godown stock.
+    Mandi pending (Kamran, 11 and 21 Dec 2026): the wholesale stock adjusted on a
+    day, typed on this sheet after confirming (MANDI_PENDING); the balance is every
+    entry up to the day. A memo, like the Madam adjustment: no stock change.
+    For reference the sheet also shows the day's mandi sold physically less mandi
+    sold in BIZOM (mandi_ref_day), which is what this line used to be worked out from.
     """
+    from distribution.models import ActualSale, SalesOrder, SalesOrderLine
     from django.db.models import Case, CharField, F, Value, When
 
-    from distribution.models import ActualSale, SalesOrder, SalesOrderLine
-
-    actual = ActualSale.objects.filter(date__lte=day, channel_type='MANDI', sku_id__in=list(sku_col))
+    for r in (M.objects.filter(date__lte=day, kind=M.KIND_MANDI_PENDING, sku_id__in=list(sku_col))
+              .values('sku_id').annotate(q=Sum('quantity'))):
+        rows['mandi_pending'][sku_col[r['sku_id']]] += r['q']
+    actual = ActualSale.objects.filter(date=day, channel_type='MANDI', sku_id__in=list(sku_col))
     company = (SalesOrderLine.objects
-               .filter(sales_order__order_date__lte=day, sales_order__status=SalesOrder.STATUS_CONFIRMED,
+               .filter(sales_order__order_date=day, sales_order__status=SalesOrder.STATUS_CONFIRMED,
                        sales_order__source=SalesOrder.SOURCE_BIZOM_UPLOAD, sku_id__in=list(sku_col))
                .annotate(ch=Case(When(sales_order__dr__profile__sales_channel='MANDI', then=Value('MANDI')),
                                  default=F('sales_order__channel__channel_type'), output_field=CharField()))
                .filter(ch='MANDI'))
-    for qs, date_field, qty, sign in ((actual, 'date', 'quantity_m', 1),
-                                      (company, 'sales_order__order_date', 'quantity', -1)):
+    for qs, qty, sign in ((actual, 'quantity_m', 1), (company, 'quantity', -1)):
         for r in qs.values('sku_id').annotate(q=Sum(qty)):
-            rows['mandi_pending'][sku_col[r['sku_id']]] += sign * r['q']
-        for r in qs.filter(**{date_field: day}).values('sku_id').annotate(q=Sum(qty)):
-            rows['mandi_pending_day'][sku_col[r['sku_id']]] += sign * r['q']
+            rows['mandi_ref_day'][sku_col[r['sku_id']]] += sign * r['q']
 
 
 def _party(name, party_type):
@@ -350,6 +402,15 @@ def save_day(day, values, counts, user, notes=None):
         if sku is None:
             continue
         for kind, raw in kinds.items():
+            if kind in M.MEMO_KINDS:
+                qty = _q3(raw or 0)
+                if qty:
+                    M.objects.update_or_create(date=day, warehouse=hq, sku=sku, kind=kind,
+                                               defaults={'quantity': qty, 'updated_by': user})
+                    changed += 1
+                else:
+                    changed += M.objects.filter(date=day, warehouse=hq, sku=sku, kind=kind).delete()[0]
+                continue
             if kind not in KIND_EFFECT:
                 continue
             sign, entry_type = KIND_EFFECT[kind]
@@ -410,3 +471,130 @@ def save_dsr_corrections(day, values, user):
                                                        defaults={'quantity_m': qty, 'updated_by': user})
                 changed += 1
     return {'corrections': changed}
+
+
+# -- Kamran's DR-wise issuance / return (21 Dec 2026) -------------------------------------
+
+def _issue_drs():
+    """The DRs Kamran issues to: route DRs only (RTF, shop and mandi devices are on their own lines)."""
+    groups = _dr_groups()
+    return [u for u in User.objects.filter(groups__name=settings.ROLE_DR, is_active=True)
+            .select_related('profile').order_by('profile__dr_code') if groups.get(u.id) == 'dr']
+
+
+def issue_sheet(day):
+    from distribution.models import DRIssuance
+
+    columns, _, _ = _columns()
+    drs = _issue_drs()
+    ids = {u.id for u in drs}
+    values, salefile = defaultdict(dict), defaultdict(dict)
+    for row in GodownIssue.objects.filter(date=day, dr_id__in=ids):
+        values[str(row.dr_id)][row.column] = [str(row.issued_m), str(row.returned_m)]
+    for row in DRIssuance.objects.filter(date=day, dr_id__in=ids):
+        salefile[str(row.dr_id)][row.column] = [str(row.issued_m), str(row.returned_m)]
+    return {
+        'date': day.isoformat(),
+        'columns': [{x: c[x] for x in ('key', 'label', 'section', 'group')} for c in columns],
+        'drs': [{'id': u.id, 'name': u.get_full_name() or u.username, 'code': u.profile.dr_code} for u in drs],
+        'values': values,
+        'salefile': salefile,
+    }
+
+
+@transaction.atomic
+def save_issues(day, values, user):
+    """values: {dr_id: {column: {issued: M, returned: M}}}; either side may be left out; both 0 removes."""
+    columns, _, _ = _columns()
+    keys = {c['key'] for c in columns}
+    allowed = {u.id for u in _issue_drs()}
+    changed = 0
+    for dr_id, cols in (values or {}).items():
+        if int(dr_id) not in allowed:
+            raise ValueError(f'not a route DR: {dr_id}')
+        for col, sides in (cols or {}).items():
+            if col not in keys:
+                raise ValueError(f'unknown column {col}')
+            row = GodownIssue.objects.filter(date=day, dr_id=int(dr_id), column=col).first()
+            issued = _q3(str(sides.get('issued', row.issued_m if row else 0) or 0).replace(',', '') or 0)
+            returned = _q3(str(sides.get('returned', row.returned_m if row else 0) or 0).replace(',', '') or 0)
+            if not issued and not returned:
+                if row:
+                    row.delete()
+                    changed += 1
+                continue
+            if row and (row.issued_m, row.returned_m) == (issued, returned):
+                continue
+            GodownIssue.objects.update_or_create(date=day, dr_id=int(dr_id), column=col, defaults={
+                'issued_m': issued, 'returned_m': returned, 'updated_by': user})
+            changed += 1
+    return {'rows_changed': changed}
+
+
+# -- Hamza's Daily Sales Review on the Closing DSR (16-22 Dec 2026) ------------------------
+
+REVIEW_CHANNELS = {'FMC': ['DD', 'VDD', 'WS', 'VWS', 'MANDI'], 'NC': ['DD', 'VDD']}
+
+
+def working_days(day):
+    """Days of the month without Sundays: (in the month, up to and including the day)."""
+    import calendar
+    last = calendar.monthrange(day.year, day.month)[1]
+    days = [datetime.date(day.year, day.month, d) for d in range(1, last + 1)]
+    work = [d for d in days if d.weekday() != 6]
+    return len(work), len([d for d in work if d <= day])
+
+
+def daily_review(day):
+    """
+    Month target and ECD per day per channel (entered), and the Closing DSR's sale by
+    channel for the month before the day ("mtd_before"; Sale File + DSR corrections).
+    The screen adds the day itself from the Closing DSR it shows, unsaved entries included,
+    so SS Today and MTD match it exactly.
+    """
+    from distribution.models import ActualSale
+
+    columns, sku_col, _ = _columns()
+    section_of = {c['key']: c['section'] for c in dsr_columns(columns)}
+    first = day.replace(day=1)
+    mtd = {sec: defaultdict(lambda: D0) for sec in REVIEW_CHANNELS}
+    for r in (ActualSale.objects.filter(date__gte=first, date__lt=day, sku_id__in=list(sku_col))
+              .values('sku_id', 'channel_type').annotate(q=Sum('quantity_m'))):
+        sec = section_of.get(sku_col[r['sku_id']])
+        if sec in mtd:
+            mtd[sec][r['channel_type'] or 'DD'] += r['q']
+    for r in (DSRCorrection.objects.filter(date__gte=first, date__lt=day, row__in=DSRCorrection.SALE_ROWS)
+              .values('column', 'row').annotate(q=Sum('quantity_m'))):
+        sec = section_of.get(r['column'])
+        if sec in mtd:
+            mtd[sec][r['row']] += r['q']
+    targets = {(t.section, t.channel): t for t in DSRChannelTarget.objects.filter(year=day.year, month=day.month)}
+    total, gone = working_days(day)
+    return {
+        'date': day.isoformat(), 'total_days': total, 'gone': gone,
+        'sections': {sec: [{
+            'channel': ch,
+            'target': str(targets[(sec, ch)].target_m) if (sec, ch) in targets else '0',
+            'ecd': str(targets[(sec, ch)].ecd_per_day) if (sec, ch) in targets else '0',
+            'mtd_before': str(mtd[sec][ch]),
+        } for ch in chans] for sec, chans in REVIEW_CHANNELS.items()},
+        'other_sale_before': {sec: {ch: str(v) for ch, v in mtd[sec].items() if ch not in chans and v}
+                              for sec, chans in REVIEW_CHANNELS.items()},
+    }
+
+
+@transaction.atomic
+def save_review_targets(day, values, user):
+    """values: {section: {channel: {target: M, ecd: M}}} for the day's month."""
+    for sec, chans in (values or {}).items():
+        if sec not in REVIEW_CHANNELS:
+            raise ValueError(f'unknown section {sec}')
+        for ch, vals in (chans or {}).items():
+            if ch not in REVIEW_CHANNELS[sec]:
+                raise ValueError(f'unknown channel {ch}')
+            row, _ = DSRChannelTarget.objects.get_or_create(year=day.year, month=day.month, section=sec, channel=ch)
+            for field, key in (('target_m', 'target'), ('ecd_per_day', 'ecd')):
+                if key in vals:
+                    setattr(row, field, _q3(str(vals[key] or 0).replace(',', '') or 0))
+            row.updated_by = user
+            row.save()

@@ -41,6 +41,8 @@ class Command(BaseCommand):
             'new_skus': manual.get('new_skus', []),
             'depot_transfers_in': manual.get('depot_transfers_in', []),
             'sku_aliases': full_manual.get('sku_merge', {}),
+            'retail_rates': manual.get('retail_rates', {}),
+            'dsr_targets': manual.get('dsr_targets', []),
         }
         for spec in manual.get('targets', []):
             rows = read_targets(os.path.join(opts['source'], spec['file']))

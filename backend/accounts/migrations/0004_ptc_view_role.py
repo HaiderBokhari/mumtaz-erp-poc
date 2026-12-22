@@ -22,7 +22,7 @@ class Migration(migrations.Migration):
     dependencies = [
         ('accounts', '0003_password_management'),
         ('auth', '0012_alter_user_first_name_max_length'),
-        ('catalog', '__latest__'), ('distribution', '__latest__'), ('purchasing', '__latest__'),
-        ('warehouses', '__latest__'),
+        ('catalog', '0003_sku_bizom_aliases'), ('distribution', '0008_wholesale_sale'),
+        ('purchasing', '0004_ptc_trade_discount'), ('warehouses', '0004_dsr_correction'),
     ]
     operations = [migrations.RunPython(create_role, migrations.RunPython.noop)]

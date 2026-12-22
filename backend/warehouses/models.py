@@ -344,12 +344,16 @@ class GodownMovement(models.Model):
     KIND_STOLEN = 'STOLEN'
     KIND_COUNT = 'COUNT_CORRECTION'
     KIND_OTHER = 'OTHER'
+    # Kamran, 21 Dec 2026: the wholesale stock adjusted on a day, typed after confirming.
+    # A memo like the Madam adjustment: no stock ledger entry, not in the closing.
+    KIND_MANDI_PENDING = 'MANDI_PENDING'
+    MEMO_KINDS = [KIND_MANDI_PENDING]
     KIND_CHOICES = [
         (KIND_PTC, 'Received from PTC'), (KIND_FREE, 'Free / scheme stock'),
         (KIND_DEPOT_IN, 'Depot transfer in'), (KIND_DEPOT_OUT, 'Depot transfer out'),
         (KIND_DND, 'D&D (damaged)'), (KIND_MISSING_CBC, 'Missing stock from CBC'), (KIND_SWAP, 'Swap'),
         (KIND_TSM, 'Issued to TSM'), (KIND_STOLEN, 'Stolen'), (KIND_COUNT, 'Count correction'),
-        (KIND_OTHER, 'Other'),
+        (KIND_OTHER, 'Other'), (KIND_MANDI_PENDING, 'Mandi pending'),
     ]
 
     date = models.DateField(db_index=True)
@@ -416,3 +420,56 @@ class DSRCorrection(models.Model):
 
     def __str__(self):
         return f'{self.date} {self.column} {self.row} {self.quantity_m:+}'
+
+
+class GodownIssue(models.Model):
+    """
+    Kamran's own DR-wise, brand-wise issuance and return from the godown (his
+    "issuance & Return" format; requests 21 Dec 2026). The godown sheet's
+    "Issued to DRs" line is the total of this issuance, no longer Hamza's Sale
+    File issuance. Returns are recorded here as his check; the godown line still
+    takes Hamza's returns, as asked. A record only: the stock ledger still follows
+    the Sale File, and the godown sheet shows any gap between the two.
+    """
+    date = models.DateField(db_index=True)
+    dr = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='godown_issues')
+    column = models.CharField(max_length=12, help_text='Sale File column key, e.g. JP or V630.')
+    issued_m = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    returned_m = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'dr', 'column']
+        ordering = ['date', 'dr', 'column']
+
+    def __str__(self):
+        return f'{self.date} {self.dr} {self.column} {self.issued_m}/{self.returned_m}'
+
+
+class DSRChannelTarget(models.Model):
+    """
+    The month's channel target and ECD per day for Hamza's Daily Sales Review on
+    the Closing DSR (16-17 Dec 2026): ECD per day is a fixed figure per channel
+    that Zubair sahib gives each month. In M.
+    """
+    SECTIONS = ['FMC', 'NC']
+    CHANNELS = ['DD', 'VDD', 'WS', 'VWS', 'MANDI']
+
+    year = models.PositiveIntegerField()
+    month = models.PositiveSmallIntegerField()
+    section = models.CharField(max_length=3)
+    channel = models.CharField(max_length=10)
+    target_m = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    ecd_per_day = models.DecimalField(max_digits=14, decimal_places=3, default=0)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['year', 'month', 'section', 'channel']
+        ordering = ['year', 'month', 'section', 'channel']
+
+    def __str__(self):
+        return f'{self.year}-{self.month:02d} {self.section} {self.channel}: {self.target_m}'
