@@ -174,6 +174,21 @@ class DSRCorrectionView(APIView):
         return Response({**day_sheet(day), 'saved': summary})
 
 
+class DSROnHandView(APIView):
+    """POST {date, values: {column: M}} -> the day sheet. Hamza's closing on hand (godown.save_dsr_on_hand)."""
+    permission_classes = [DSRCorrectionPermission]
+
+    def post(self, request):
+        import datetime
+        from .godown import day_sheet, save_dsr_on_hand
+        try:
+            day = datetime.date.fromisoformat(request.data.get('date') or '')
+            summary = save_dsr_on_hand(day, request.data.get('values'), request.user)
+        except (ValueError, ArithmeticError) as exc:
+            return Response({'detail': f'Could not save: {exc}'}, status=400)
+        return Response({**day_sheet(day), 'saved': summary})
+
+
 class GodownIssueView(APIView):
     """Kamran's DR-wise issuance / return (see godown.issue_sheet). GET ?date=; POST {date, values}."""
     permission_classes = [GodownSheetPermission]

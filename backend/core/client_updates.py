@@ -189,6 +189,7 @@ class UpdateApplier:
         self._retail_rates()
         self._channels()
         self._dsr_targets()
+        self._dsr_on_hand()
         self._targets()
         self._expenses()
         self.log('Client updates applied.')
@@ -417,6 +418,24 @@ class UpdateApplier:
                  f'(revenue {total:+} Rs)' + (f'; not found: {", ".join(unknown)}' if unknown else ''))
         self.result['retail_rates'] = {'set': set_count, 'repriced': repriced, 'revenue_change': str(total),
                                        'unknown': unknown}
+
+    def _dsr_on_hand(self):
+        """Hamza's closing on hand for a day ({date, values: {column ref: M}}); the Closing DSR restarts from it."""
+        from warehouses.godown import resolve_dsr_column, save_dsr_on_hand
+
+        for spec in self.u.get('dsr_on_hand', []):
+            day = datetime.date.fromisoformat(spec['date'])
+            values, missing = {}, []
+            for ref, qty in spec['values'].items():
+                key = resolve_dsr_column(ref)
+                if key:
+                    values[key] = values.get(key, 0) + qty
+                else:
+                    missing.append(ref)
+            result = save_dsr_on_hand(day, values, self.owner)
+            total = sum(Decimal(str(q)) for q in values.values())
+            self.log(f'Closing on hand {day}: {result["on_hand"]} figures, {total:,.3f} M'
+                     + (f'; no column for {", ".join(missing)}' if missing else ''))
 
     def _dsr_targets(self):
         from warehouses.models import DSRChannelTarget

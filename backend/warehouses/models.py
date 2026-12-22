@@ -389,6 +389,29 @@ class GodownCount(models.Model):
         unique_together = ['date', 'warehouse', 'sku']
 
 
+class DSROnHand(models.Model):
+    """
+    Hamza's closing on hand for a day (22 Dec 2026: "This is our 22 Dec closing on hand,
+    please add this on hand in ERP"). The Closing DSR's running book restarts from it: the
+    next day's opening is this figure, and earlier days' entries no longer move it.
+    One row per Closing DSR column (Sale File column, 'ME<sku id>' Music Edition, CBPMLEP).
+    DSR only: no stock or accounts.
+    """
+    date = models.DateField(db_index=True)
+    column = models.CharField(max_length=12)
+    quantity_m = models.DecimalField(max_digits=14, decimal_places=3)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'column']
+        ordering = ['date', 'column']
+
+    def __str__(self):
+        return f'{self.date} {self.column} {self.quantity_m}'
+
+
 class DSRCorrection(models.Model):
     """
     Hamza's corrections on the Closing DSR (17 Dec 2026). The Closing DSR is the

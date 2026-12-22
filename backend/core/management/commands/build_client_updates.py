@@ -43,6 +43,7 @@ class Command(BaseCommand):
             'sku_aliases': full_manual.get('sku_merge', {}),
             'retail_rates': manual.get('retail_rates', {}),
             'dsr_targets': manual.get('dsr_targets', []),
+            'dsr_on_hand': manual.get('dsr_on_hand', []),
         }
         for spec in manual.get('targets', []):
             rows = read_targets(os.path.join(opts['source'], spec['file']))

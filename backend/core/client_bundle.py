@@ -44,7 +44,7 @@ from distribution.models import (
 from hr.models import CommissionRate, Employee, LeaveRequest, PayGrade, SalaryPayment
 from purchasing.models import PurchaseOrder, PurchaseOrderLine, PurchaseReturn
 from warehouses.models import (
-    DSRCorrection, DSRChannelTarget, GodownIssue, GodownCount, GodownMovement,
+    DSRCorrection, DSROnHand, DSRChannelTarget, GodownIssue, GodownCount, GodownMovement,
     SafetyStockLevel, StockAdjustment, StockLedgerEntry, StockLevel, StockTransfer,
     StockTransferLine, Warehouse,
 )
@@ -131,7 +131,7 @@ class BundleLoader:
     def _wipe(self):
         self.log('Clearing existing business data...')
         for model in [
-            DSRCorrection, DSRChannelTarget, GodownIssue, GodownCount, GodownMovement, WholesaleSale, DRDashboardFigure, DRIssuance, DRSettlement, ActualSale, SalesReturn, PaymentReceipt, SalesOrderLine, SalesOrder,
+            DSRCorrection, DSROnHand, DSRChannelTarget, GodownIssue, GodownCount, GodownMovement, WholesaleSale, DRDashboardFigure, DRIssuance, DRSettlement, ActualSale, SalesReturn, PaymentReceipt, SalesOrderLine, SalesOrder,
             SalesTarget, Shop, PurchaseReturn, PurchaseOrderLine, PurchaseOrder, StockAdjustment,
             StockTransferLine, StockTransfer, StockLedgerEntry, StockLevel, SafetyStockLevel,
             Voucher, JournalLine, JournalEntry, PartyBalance, Party, SalaryPayment, LeaveRequest,

@@ -758,7 +758,7 @@ function StockOutersRow({ cols, cells, trail }: { cols: Column[]; cells: Record<
  * DSR only, and carry into its next-day opening; not the Sale File, stock or accounts.
  */
 type DsrColumn = Column & { base?: string; bizom_name?: string }
-type DsrCell = Record<string, string> & { dsr_corrections?: Record<string, string> }
+type DsrCell = Record<string, string> & { dsr_corrections?: Record<string, string>; on_hand?: string }
 const DSR_SALE_ROWS = ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
 
 function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
@@ -772,13 +772,16 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
   const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({})
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
+  // Hamza's closing on hand (22 Dec 2026): typed once, the DSR's next-day opening restarts from it.
+  const [ohEditing, setOhEditing] = useState(false)
+  const [ohDrafts, setOhDrafts] = useState<Record<string, string>>({})
   const apply = (data: { cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[]; bizom_closing_order?: { label: string; key: string | null }[] }) => {
     setCells(data.cells)
     setDsrCols(data.dsr_columns ?? null)
     setBizomOrder(data.bizom_closing_order ?? [])
   }
   useEffect(() => {
-    setError(''); setMessage(''); setEditing(false); setDrafts({})
+    setError(''); setMessage(''); setEditing(false); setDrafts({}); setOhEditing(false); setOhDrafts({})
     api.get<{ cells: Record<string, DsrCell>; dsr_columns?: DsrColumn[]; bizom_closing_order?: { label: string; key: string | null }[] }>('godown-sheet/', { params: { date } })
       .then((res) => apply(res.data))
       .catch(() => setError('Could not load the closing figures.'))
@@ -812,7 +815,10 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
   const isMusic = (c: string) => allCols.some((x) => x.key === c && x.base)
   const difference = (c: string) => (isMusic(c) ? NaN
     : dsrClosing(c) + (musicOf[c] ?? []).reduce((s, m) => s + dsrClosing(m), 0) - v(c, 'closing'))
-  const rows: { label: string; get?: (c: string) => number; edit?: string; strong?: boolean; outers?: boolean; tone?: 'diff' }[] = [
+  const hasOnHand = Object.values(cells).some((x) => x.on_hand !== undefined)
+  const onHand = (c: string) => (ohEditing && ohDrafts[c] !== undefined ? num(ohDrafts[c]) : num(cells[c]?.on_hand))
+  const showOnHand = hasOnHand || ohEditing
+  const rows: { label: string; get?: (c: string) => number; edit?: string; strong?: boolean; outers?: boolean; tone?: 'diff'; onhand?: boolean }[] = [
     { label: 'Opening balance', get: (c) => fig(c, 'OPENING'), edit: 'OPENING', strong: true },
     { label: 'Received (PTC)', get: (c) => fig(c, 'RECEIVED'), edit: 'RECEIVED' },
     { label: 'DD sale total', get: (c) => fig(c, 'DD'), edit: 'DD' },
@@ -828,6 +834,10 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
     { label: 'Short outer (missing from CBC)', get: (c) => Math.abs(v(c, 'MISSING_CBC')) },
     { label: 'Closing balance', get: dsrClosing, strong: true },
     { label: 'Closing balance in outers', get: (c) => toPacks(c, dsrClosing(c)), strong: true, outers: true },
+    ...(showOnHand ? [
+      { label: 'Closing on hand (entered)', get: onHand, strong: true, onhand: true },
+      { label: 'Difference (DSR − on hand)', get: (c: string) => dsrClosing(c) - onHand(c), tone: 'diff' as const },
+    ] : []),
     { label: "Godown closing (Akhtar bhai's sheet)", get: (c) => (isMusic(c) ? NaN : v(c, 'closing')) },
     { label: 'Difference (DSR − godown)', get: difference, tone: 'diff' },
   ]
@@ -864,6 +874,20 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
       setSaving(false)
     }
   }
+  async function saveOnHand() {
+    setSaving(true); setMessage(''); setError('')
+    try {
+      const values = Object.fromEntries(allCols.map((c) => [c.key, String(onHand(c.key) || 0)]))
+      const res = await api.post('godown-sheet/dsr-on-hand/', { date, values })
+      apply(res.data)
+      setOhDrafts({}); setOhEditing(false)
+      setMessage('Closing on hand saved: tomorrow\'s opening starts from it.')
+    } catch (err: any) {
+      setError(err?.response?.data?.detail ?? 'Could not save the closing on hand.')
+    } finally {
+      setSaving(false)
+    }
+  }
   const setDraft = (c: string, row: string, val: string) => setDrafts((d) => ({ ...d, [c]: { ...(d[c] ?? {}), [row]: val } }))
 
   return (
@@ -875,10 +899,21 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 no-print">
-        {!editing ? (
-          <button className="btn-secondary" disabled={unsaved > 0} onClick={() => { setEditing(true); setMessage('') }}>
-            Edit Closing DSR
-          </button>
+        {ohEditing ? (
+          <>
+            <button className="btn-primary" disabled={saving} onClick={saveOnHand}>{saving ? 'Saving...' : 'Save closing on hand'}</button>
+            <button className="btn-secondary" onClick={() => { setOhEditing(false); setOhDrafts({}) }}>Cancel</button>
+            <span className="text-xs text-slate-500">Type the day&rsquo;s closing on hand in M for every column (blank = 0).</span>
+          </>
+        ) : !editing ? (
+          <>
+            <button className="btn-secondary" disabled={unsaved > 0} onClick={() => { setEditing(true); setMessage('') }}>
+              Edit Closing DSR
+            </button>
+            <button className="btn-secondary" disabled={unsaved > 0} onClick={() => { setOhEditing(true); setMessage('') }}>
+              {hasOnHand ? 'Change closing on hand' : 'Enter closing on hand'}
+            </button>
+          </>
         ) : (
           <>
             <button className="btn-primary" disabled={!changeCount || saving} onClick={save}>
@@ -929,7 +964,14 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
                     const title = r.edit && Math.abs(d) >= 0.0005 ? `Before correction: ${fmt(baseOf(c.key, r.edit)) || '0'} (${d > 0 ? '+' : ''}${fmt(d)})` : undefined
                     return (
                       <td key={c.key} className={`text-right ${shade}`} title={title}>
-                        {editing && r.edit ? (
+                        {ohEditing && r.onhand ? (
+                          <input type="number" step="0.001" min="0" inputMode="decimal"
+                            className="w-20 rounded border border-sky-300 px-1 py-0.5 text-right text-sm"
+                            value={ohDrafts[c.key] ?? (cells[c.key]?.on_hand && num(cells[c.key]?.on_hand) ? String(num(cells[c.key]?.on_hand)) : '')}
+                            placeholder="0"
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => setOhDrafts((d) => ({ ...d, [c.key]: e.target.value }))} />
+                        ) : editing && r.edit ? (
                           <input type="number" step="0.01" inputMode="decimal"
                             className="w-20 rounded border border-slate-200 px-1 py-0.5 text-right text-sm"
                             value={drafts[c.key]?.[r.edit] ?? (Math.abs(fig(c.key, r.edit)) < 0.0005 ? '' : String(Number(fig(c.key, r.edit).toFixed(3))))}
@@ -951,7 +993,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         )
       })}
       {bizomOrder.length > 0 && <BizomClosing date={date} order={bizomOrder}
-        closingM={(k) => dsrClosing(k)} outers={(k) => toPacks(k, dsrClosing(k))} />}
+        closingM={(k) => (hasOnHand ? onHand(k) : dsrClosing(k))} outers={(k) => toPacks(k, hasOnHand ? onHand(k) : dsrClosing(k))} />}
       <p className="text-xs text-slate-500">
         Hamza&rsquo;s running book: opening is yesterday&rsquo;s DSR closing; add PTC receiving, transfers and free stock
         from the Godown Sheet, less D&amp;D, short outers and the channel-wise sale from the sale file (the same totals as
@@ -959,7 +1001,9 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
         (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). <b>Edit Closing DSR</b> corrects figures for the file given to
         PTC (e.g. a BF 10 sale entered as PM 10), and moves Music Edition packs and CbPMO LEP (purple columns) out of their normal pack;
-        corrected figures are shaded, with the figure before correction on hover. Corrections change only this DSR and its
+        corrected figures are shaded, with the figure before correction on hover. <b>Enter closing on hand</b> records the
+        day&rsquo;s actual closing; the next day&rsquo;s opening starts from it (earlier days&rsquo; entries no longer change it), and
+        the BIZOM closing list uses it. Corrections change only this DSR and its
         next-day opening, not the Sale File, stock or accounts. The godown difference counts each flavour together with its
         Music Edition.
       </p>

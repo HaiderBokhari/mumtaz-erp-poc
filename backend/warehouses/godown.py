@@ -34,7 +34,7 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry, Party
 
-from .models import (DSRChannelTarget, DSRCorrection, GodownCount, GodownIssue, GodownMovement, StockLedgerEntry,
+from .models import (DSRChannelTarget, DSRCorrection, DSROnHand, GodownCount, GodownIssue, GodownMovement, StockLedgerEntry,
                      Warehouse)
 
 D0 = Decimal('0')
@@ -219,6 +219,7 @@ def day_sheet(day):
     corrections = defaultdict(dict)
     for corr in DSRCorrection.objects.filter(date=day):
         corrections[corr.column][corr.row] = str(corr.quantity_m)
+    on_hand = {oh.column: str(oh.quantity_m) for oh in DSROnHand.objects.filter(date=day)}
     counts = {sku_col[c.sku_id]: c.counted for c in GodownCount.objects.filter(date=day, sku_id__in=list(sku_col))}
     out = {}
     for c in columns:
@@ -242,12 +243,16 @@ def day_sheet(day):
         cell['channels'] = {ch: str(v[k]) for ch, v in channel_sales.items() if v[k]}
         cell['packs_per_m'] = str(packs_per_m(c, col_sku.get(k)))
         cell['dsr_corrections'] = corrections.get(k, {})
+        if on_hand:
+            cell['on_hand'] = on_hand.get(k, '0')
         out[k] = cell
     for mc in dsr_cols:
         if 'base' in mc:   # Music Edition: a DSR-only column
             out[mc['key']] = {'dsr_opening': str(rows['dsr_opening'][mc['key']]),
                               'packs_per_m': out[mc['base']]['packs_per_m'],
                               'dsr_corrections': corrections.get(mc['key'], {})}
+            if on_hand:
+                out[mc['key']]['on_hand'] = on_hand.get(mc['key'], '0')
     return {
         'date': day.isoformat(),
         'warehouse': hq.name if hq else '',
@@ -258,6 +263,7 @@ def day_sheet(day):
         'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT.get(k, (0,))[0], 'reason': k in REASON_KINDS,
                    'memo': k in M.MEMO_KINDS} for k, lbl in M.KIND_CHOICES],
         'has_godown_issue': GodownIssue.objects.filter(date=day).exists(),
+        'has_on_hand': bool(on_hand),
     }
 
 
@@ -317,22 +323,32 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
     out = rows['dsr_opening']
     skus = list(sku_col)
     ledger = StockLedgerEntry.objects.filter(warehouse_id__in=wh_ids, sku_id__in=skus)
-    for r in (ledger.filter(entry_type=StockLedgerEntry.OPENING_BALANCE, created_at__date__lte=day)
-              .values('sku_id').annotate(q=Sum('quantity_change'))):
+    # Hamza's closing on hand (22 Dec 2026): the book restarts from the latest one before the day.
+    base = DSROnHand.objects.filter(date__lt=day).order_by('-date').values_list('date', flat=True).first()
+    after = {'date__gt': base} if base else {}
+    if base:
+        for oh in DSROnHand.objects.filter(date=base):
+            out[oh.column] += oh.quantity_m
+    else:
+        for r in (ledger.filter(entry_type=StockLedgerEntry.OPENING_BALANCE, created_at__date__lte=day)
+                  .values('sku_id').annotate(q=Sum('quantity_change'))):
+            out[sku_col[r['sku_id']]] += r['q']
+    moved = ledger.filter(created_at__date__lt=day, entry_type__in=[
+        StockLedgerEntry.PURCHASE_IN, StockLedgerEntry.PURCHASE_RETURN_OUT,
+        StockLedgerEntry.TRANSFER_IN, StockLedgerEntry.TRANSFER_OUT]).exclude(reference__startswith=REF_PREFIX)
+    if base:
+        moved = moved.filter(created_at__date__gt=base)
+    for r in moved.values('sku_id').annotate(q=Sum('quantity_change')):
         out[sku_col[r['sku_id']]] += r['q']
-    for r in (ledger.filter(created_at__date__lt=day, entry_type__in=[
-                StockLedgerEntry.PURCHASE_IN, StockLedgerEntry.PURCHASE_RETURN_OUT,
-                StockLedgerEntry.TRANSFER_IN, StockLedgerEntry.TRANSFER_OUT])
-              .exclude(reference__startswith=REF_PREFIX).values('sku_id').annotate(q=Sum('quantity_change'))):
-        out[sku_col[r['sku_id']]] += r['q']
-    for r in (M.objects.filter(date__lt=day, kind__in=DSR_KINDS, sku_id__in=skus)
+    for r in (M.objects.filter(date__lt=day, kind__in=DSR_KINDS, sku_id__in=skus, **after)
               .values('sku_id').annotate(q=Sum('quantity'))):
         out[sku_col[r['sku_id']]] += r['q']
-    for r in (ActualSale.objects.filter(date__lt=day, sku_id__in=skus)
+    for r in (ActualSale.objects.filter(date__lt=day, sku_id__in=skus, **after)
               .values('sku_id').annotate(q=Sum('quantity_m'))):
         out[sku_col[r['sku_id']]] -= r['q']
     # Hamza's corrections on earlier days' Closing DSR (DSR only, 17 Dec 2026).
-    for r in DSRCorrection.objects.filter(date__lt=day).values('column', 'row').annotate(q=Sum('quantity_m')):
+    for r in (DSRCorrection.objects.filter(date__lt=day, **after)
+              .values('column', 'row').annotate(q=Sum('quantity_m'))):
         out[r['column']] += _dsr_sign(r['row']) * r['q']
 
 
@@ -480,6 +496,40 @@ def save_dsr_corrections(day, values, user):
                                                        defaults={'quantity_m': qty, 'updated_by': user})
                 changed += 1
     return {'corrections': changed}
+
+
+@transaction.atomic
+def save_dsr_on_hand(day, values, user):
+    """
+    values: {column: M} — Hamza's full closing on hand for the day (blank = 0); replaces any
+    saved for that day. values=None / {} removes it. Closing DSR only: no stock or accounts.
+    """
+    columns, _, _ = _columns()
+    keys = {c['key'] for c in dsr_columns(columns)}
+    rows = {}
+    for col, raw in (values or {}).items():
+        if col not in keys:
+            raise ValueError(f'unknown column {col}')
+        qty = _q3(Decimal(str(raw or '0').replace(',', '') or '0'))
+        if qty < 0:
+            raise ValueError(f'on hand cannot be negative ({col})')
+        rows[col] = qty
+    DSROnHand.objects.filter(date=day).delete()
+    if any(rows.values()):
+        DSROnHand.objects.bulk_create([DSROnHand(date=day, column=c, quantity_m=q, updated_by=user)
+                                       for c, q in rows.items() if q])
+    return {'on_hand': sum(1 for q in rows.values() if q)}
+
+
+def resolve_dsr_column(ref):
+    """A column key from a Sale File key ('JP'), a Velo SKU code or 'ME:<Velo code>'."""
+    from catalog.models import SKU
+
+    if ref.startswith('ME:') or ref.startswith('VELO-'):
+        code = ref[3:] if ref.startswith('ME:') else ref
+        sku_id = SKU.objects.filter(code=code).values_list('id', flat=True).first()
+        return (f'ME{sku_id}' if ref.startswith('ME:') else f'V{sku_id}') if sku_id else None
+    return ref
 
 
 # -- Kamran's DR-wise issuance / return (21 Dec 2026) -------------------------------------
