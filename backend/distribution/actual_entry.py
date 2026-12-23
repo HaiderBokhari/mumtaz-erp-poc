@@ -46,6 +46,9 @@ SHEET_COLUMNS = [
     {'key': 'CBPM', 'label': 'CbPMO', 'skus': ['Capstan by Pall Mall 20HL', 'Capstan by Pall Mall Q2 LEP 20HL']},
     {'key': 'CI', 'label': 'CI (+ Select)', 'skus': ['Capstan International 20HL', 'Capstan Select 20HL']},
     {'key': 'EMB', 'label': 'Embassy', 'skus': ['Embassy Filter 20HL']},
+    # Hamza, 22 Dec 2026: Lucky Strike Berry and Mint (rates and commission given that day).
+    {'key': 'LSB', 'label': 'Lucky Strike Berry', 'skus': ['Lucky Strike Berry KS 20/200']},
+    {'key': 'LSM', 'label': 'Lucky Strike Mint', 'skus': ['Lucky Strike Mint KS 20/200']},
 ]
 COLUMN_BY_KEY = {c['key']: c for c in SHEET_COLUMNS}
 BUCKETS = [ActualSale.BUCKET_RETAIL, ActualSale.BUCKET_SCATTERED]
@@ -88,9 +91,12 @@ def entry_columns():
     24 Nov 2026: "we need all the SKUs of 6, 10, 14 and 17 mg").
     """
     columns = []
+    known = set(SKU.objects.exclude(bizom_name='').values_list('bizom_name', flat=True))
     for c in SHEET_COLUMNS:
         if 'skus' not in c:
             continue
+        if c['key'] in ('LSB', 'LSM') and not known.intersection(c['skus']):
+            continue   # until the SKU is loaded (client updates)
         if c['key'] == 'CI':
             # Capstan Select has its own, lower rate: its own column (team, 24 Nov 2026).
             columns.append({**c, 'label': 'Capstan Intl', 'skus': ['Capstan International 20HL'],

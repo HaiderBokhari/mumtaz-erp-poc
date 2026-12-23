@@ -544,7 +544,9 @@ class ScorecardView(APIView):
     """
     Sales scorecard (Awais, 11 Dec 2026): this month to date SKU-wise or
     channel-wise beside the same days of last month, of the last quarter
-    (average of the three months before) and of the same month last year,
+    (average of the previous calendar quarter's three months; Hamza, 22 Dec 2026:
+    "now it's Q4, so last quarter means Q3, i.e. July, Aug and Sep") and of the
+    same month last year,
     so the month's gaps can be filled in time. The DR targets are one total
     per DR (their target sheet), so they are compared once, with the sales of
     the DRs that have a target: achievement, gap and M needed per day left.
@@ -607,11 +609,13 @@ class ScorecardView(APIView):
         lm_start = _shift_month(start, -1)
         last_month = vol(*_same_days(lm_start, n))
         last_month_full = vol(lm_start, start - datetime.timedelta(days=1))
-        # Last quarter: average of the three months before, over the months that have sales.
+        # Last quarter: the previous calendar quarter (Q1 Jan-Mar ... Q4 Oct-Dec), averaged
+        # over its months that have sales.
         quarter_sum = defaultdict(lambda: D0)
         quarter_months, quarter_used = [], 0
-        for back in (1, 2, 3):
-            ms = _shift_month(start, -back)
+        prev_quarter = _shift_month(start.replace(month=3 * ((start.month - 1) // 3) + 1), -3)
+        for offset in (0, 1, 2):
+            ms = _shift_month(prev_quarter, offset)
             quarter_months.append(ms.strftime('%Y-%m'))
             v = vol(*_same_days(ms, n))
             if v:
@@ -681,8 +685,8 @@ class ScorecardView(APIView):
             'through': through.isoformat(), 'days': n, 'days_left': days_left,
             'periods': {
                 'last_month': {'label': lm_start.strftime('%b %Y'), 'has_data': has(*_same_days(lm_start, n))},
-                'last_quarter': {'label': ', '.join(datetime.date.fromisoformat(m + '-01').strftime('%b')
-                                                    for m in reversed(quarter_months)),
+                'last_quarter': {'label': f"Q{(prev_quarter.month - 1) // 3 + 1} {prev_quarter.year} "
+                                          f"({prev_quarter:%b}–{_shift_month(prev_quarter, 2):%b})",
                                  'has_data': quarter_used > 0, 'months_with_data': quarter_used},
                 'last_year': {'label': ly_start.strftime('%b %Y'), 'has_data': has(*_same_days(ly_start, n))},
             },

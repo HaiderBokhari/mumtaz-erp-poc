@@ -173,8 +173,8 @@ export default function ScorecardPage() {
         </div>
       )}
       <p className="text-xs text-slate-500">
-        Every column compares the same days of the month (1–{data?.days ?? 'N'}). Last quarter is the average of the three
-        months before, over the months that have sales.{isPtc ? ' Figures are BIZOM invoices.' : ' BIZOM is the company book (invoices); Actual is the daily sale sheet.'}
+        Every column compares the same days of the month (1–{data?.days ?? 'N'}). Last quarter is the previous calendar quarter
+        (Q1 Jan–Mar … Q4 Oct–Dec), averaged over its months that have sales.{isPtc ? ' Figures are BIZOM invoices.' : ' BIZOM is the company book (invoices); Actual is the daily sale sheet.'}
         {' '}The DR targets are one total per DR, so they are compared with the sales of the DRs that have a target.
       </p>
     </div>
