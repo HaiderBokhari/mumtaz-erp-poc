@@ -352,6 +352,8 @@ class GodownMovement(models.Model):
     KIND_MADAM_PENDING = 'MADAM_PENDING'
     KIND_RTF = 'RTF'
     KIND_SHOP = 'SHOP_SALE'
+    # Kamran, 24 Dec 2026: five blank lines like RTF's whose name he types (e.g. stock an FSO takes).
+    CUSTOM_KINDS = [f'CUSTOM{i}' for i in range(1, 6)]
     MEMO_KINDS = [KIND_MANDI_PENDING, KIND_MADAM_PENDING]
     KIND_CHOICES = [
         (KIND_PTC, 'Received from PTC'), (KIND_FREE, 'Free / scheme stock'),
@@ -360,6 +362,7 @@ class GodownMovement(models.Model):
         (KIND_TSM, 'Issued to TSM'), (KIND_STOLEN, 'Stolen'), (KIND_COUNT, 'Count correction'),
         (KIND_OTHER, 'Other'), (KIND_MANDI_PENDING, 'Mandi pending'),
         (KIND_MADAM_PENDING, 'Madam pending'), (KIND_RTF, "RTF's"), (KIND_SHOP, 'Shop sale'),
+        *[(k, f'Own line {k[-1]}') for k in CUSTOM_KINDS],
     ]
 
     date = models.DateField(db_index=True)
@@ -378,6 +381,26 @@ class GodownMovement(models.Model):
 
     def __str__(self):
         return f'{self.date} {self.sku} {self.kind} {self.quantity}'
+
+
+class GodownLineName(models.Model):
+    """
+    The name Kamran types on one of his blank godown lines (24 Dec 2026), from this date on:
+    the latest name on or before a day is the line's name that day.
+    """
+    date = models.DateField()
+    kind = models.CharField(max_length=20)
+    name = models.CharField(max_length=60, blank=True)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'kind']
+        ordering = ['kind', '-date']
+
+    def __str__(self):
+        return f'{self.date} {self.kind} {self.name}'
 
 
 class GodownCount(models.Model):

@@ -145,7 +145,7 @@ class GodownSheetView(APIView):
         try:
             day = self._day(request.data.get('date'))
             summary = save_day(day, request.data.get('values'), request.data.get('counts'), request.user,
-                               request.data.get('notes'))
+                               request.data.get('notes'), request.data.get('line_names'))
         except (ValueError, ArithmeticError) as exc:
             return Response({'detail': f'Could not save: {exc}'}, status=400)
         return Response({**day_sheet(day), 'saved': summary})

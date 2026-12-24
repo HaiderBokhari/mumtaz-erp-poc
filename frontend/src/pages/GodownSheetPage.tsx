@@ -13,12 +13,13 @@ interface SheetResponse {
   cells: Record<string, Cell>
   kinds: Kind[]
   has_godown_issue?: boolean
+  line_names?: Record<string, string>
   saved?: { rows_changed: number }
 }
 
 type Line =
   | { type: 'auto'; key: string; label: string; sign?: '+' | '−' | '±'; hideIfZero?: boolean; effect?: -1; checks?: boolean }
-  | { type: 'input'; kind: string; label: string; sign: '+' | '−' | '±' }
+  | { type: 'input'; kind: string; label: string; sign: '+' | '−' | '±'; own?: boolean }
   | { type: 'count'; label: string }
   | { type: 'total'; key: string; label: string; tone?: 'diff' }
   | { type: 'heading'; label: string }
@@ -34,7 +35,7 @@ const LINES: Line[] = [
   { type: 'input', kind: 'DEPOT_OUT', label: 'Depot transfer out', sign: '−' },
   { type: 'auto', key: 'other_transfers', label: 'Other transfers', sign: '±', hideIfZero: true },
   // Kamran, 21 and 23 Dec 2026: issuance is his own DR-wise entry; returns stay from Hamza's sheet.
-  { type: 'auto', key: 'issued', label: 'Issued to DRs (your DR-wise issuance)', sign: '−' },
+  { type: 'auto', key: 'issued', label: 'Issued to DRs', sign: '−' },
   { type: 'auto', key: 'returned', label: "Returned by DRs (Hamza's sheet)", sign: '+' },
   { type: 'auto', key: 'wholesale', label: 'Wholesale (mandi device)', sign: '−' },
   // A DR sale typed straight into the Sale File with no issuance at all.
@@ -42,32 +43,34 @@ const LINES: Line[] = [
   // Kamran, 23 Dec 2026: typed here, not linked to Hamza's Sale File.
   { type: 'input', kind: 'RTF', label: "RTF's", sign: '−' },
   { type: 'input', kind: 'SHOP_SALE', label: 'Shop sale', sign: '−' },
+  // Kamran, 24 Dec 2026: five blank lines like RTF's; he types the name (e.g. an FSO who takes stock).
+  ...[1, 2, 3, 4, 5].map((i) => ({ type: 'input' as const, kind: `CUSTOM${i}`, label: `Own line ${i}`, sign: '−' as const, own: true })),
   // Hamza, 23 Dec 2026: Banam is sold on the company book but stays here, so it moves to Madam pending (Wasooli the other way).
   { type: 'auto', key: 'madam_banam', label: 'Madam adjustment to pending (Sale File)', sign: '±', effect: -1, hideIfZero: true },
   { type: 'input', kind: 'DND', label: 'D&D', sign: '−' },
   { type: 'input', kind: 'MISSING_CBC', label: 'Missing stock from CBC', sign: '−' },
   { type: 'input', kind: 'SWAP', label: 'Swap', sign: '±' },
   { type: 'auto', key: 'other_adjustments', label: 'Other adjustments', sign: '±', hideIfZero: true },
-  { type: 'total', key: 'system_closing', label: 'Closing in M (system)' },
+  { type: 'total', key: 'system_closing', label: "Closing before Madam pending (matches Hamza's on hand)" },
+  // Kamran, 24 Dec 2026: Madam pending is stock in the godown, so it is part of the closing.
+  { type: 'heading', label: 'Madam pending (adjusted stock kept in the godown)' },
+  { type: 'input', kind: 'MADAM_PENDING', label: 'Pending typed today (+ / −)', sign: '±' },
+  { type: 'auto', key: 'madam_pending', label: 'Madam pending balance', sign: '+' },
+  { type: 'total', key: 'godown_stock', label: 'Godown stock (incl. Madam pending)' },
   { type: 'count', label: 'Physical count (actual on hand)' },
-  { type: 'total', key: 'difference', label: 'Difference (count − system)', tone: 'diff' },
+  { type: 'total', key: 'difference', label: 'Difference (count − godown stock)', tone: 'diff' },
   { type: 'heading', label: 'Reasons for the difference' },
   { type: 'input', kind: 'TSM_ISSUE', label: 'Issued to TSM', sign: '−' },
   { type: 'input', kind: 'STOLEN', label: 'Stolen', sign: '−' },
   { type: 'input', kind: 'COUNT_CORRECTION', label: 'Count correction', sign: '±' },
   { type: 'input', kind: 'OTHER', label: 'Other (write the reason)', sign: '±' },
   { type: 'total', key: 'unexplained', label: 'Still unexplained', tone: 'diff' },
-  { type: 'total', key: 'closing', label: 'Closing balance' },
+  { type: 'total', key: 'closing', label: 'Closing balance (incl. Madam pending)' },
   // Kamran, 11 and 21 Dec 2026: wholesale stock adjusted that day, typed after confirming; a memo, not in the closing.
   { type: 'heading', label: 'Mandi pending (not in closing)' },
   { type: 'input', kind: 'MANDI_PENDING', label: 'Pending today (type after confirming)', sign: '±' },
   { type: 'auto', key: 'mandi_pending', label: 'Pending balance', sign: '±' },
   { type: 'auto', key: 'mandi_ref_day', label: 'For reference: mandi sold − BIZOM today', sign: '±', hideIfZero: true },
-  // Hamza / Kamran, 23 Dec 2026: the adjusted stock in the godown, kept outside the closing so it matches Hamza's.
-  { type: 'heading', label: 'Madam pending (not in closing)' },
-  { type: 'input', kind: 'MADAM_PENDING', label: 'Pending typed today (+ / −)', sign: '±' },
-  { type: 'auto', key: 'madam_pending', label: 'Madam pending balance', sign: '±' },
-  { type: 'total', key: 'expected_physical', label: 'Closing + Madam pending (physical stock)' },
   { type: 'heading', label: "Your issuance / return vs Hamza's Sale File" },
   { type: 'auto', key: 'issued_salefile', label: 'Issued in the Sale File', checks: true },
   { type: 'auto', key: 'issue_difference', label: 'Issued: yours − Sale File', sign: '±', checks: true },
@@ -105,6 +108,7 @@ export default function GodownSheetPage() {
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
   const [counts, setCounts] = useState<Record<string, string>>({})
   const [notes, setNotes] = useState<Record<string, string>>({})
+  const [names, setNames] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -115,6 +119,7 @@ export default function GodownSheetPage() {
   function load(res: SheetResponse) {
     setData(res)
     setEdits({})
+    setNames(res.line_names ?? {})
     setCounts(Object.fromEntries(Object.entries(res.cells).filter(([, c]) => c.count !== undefined)
       .map(([k, c]) => [k, String(Number(c.count))])))
   }
@@ -131,6 +136,7 @@ export default function GodownSheetPage() {
 
   const changeCount = Object.values(edits).reduce((n, kinds) => n + Object.keys(kinds).length, 0)
     + Object.keys(counts).filter((k) => (counts[k] ?? '') !== (original[k] ?? '')).length
+    + Object.keys(names).filter((k) => (names[k] ?? '') !== (data?.line_names?.[k] ?? '')).length
 
   async function save() {
     if (!data) return
@@ -144,6 +150,7 @@ export default function GodownSheetPage() {
         Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, String(calc(v))]))]))
       const res = await api.post<SheetResponse>('godown-sheet/', {
         date, values, counts: Object.fromEntries(Object.entries(countChanges).map(([k, v]) => [k, v === '' ? '' : String(calc(v))])), notes,
+        line_names: names,
       })
       load(res.data)
       setMessage(`Saved: ${res.data.saved?.rows_changed ?? 0} line(s) posted to stock and accounts.`)
@@ -165,6 +172,11 @@ export default function GodownSheetPage() {
     const n = num(typed)
     return sign === '−' ? -Math.abs(n) : sign === '+' ? Math.abs(n) : n
   }
+  // Madam pending balance, with what is typed today but not saved yet.
+  const pendingLive = (col: string) => {
+    const c = data.cells[col] ?? {}
+    return num(c.madam_pending) - num(c.MADAM_PENDING) + kindValue(col, 'MADAM_PENDING', '±')
+  }
   const live = (col: string) => {
     const c = data.cells[col] ?? {}
     const savedNonReason = INPUT_KINDS.filter((k) => { const x = data.kinds.find((y) => y.key === k); return !x?.reason && !x?.memo })
@@ -173,16 +185,15 @@ export default function GodownSheetPage() {
     for (const k of savedNonReason) system += kindValue(col, k, sign(k)) - num(c[k])
     const reasons = INPUT_KINDS.filter((k) => data.kinds.find((x) => x.key === k)?.reason && !data.kinds.find((x) => x.key === k)?.memo)
       .reduce((s, k) => s + kindValue(col, k, sign(k)), 0)
+    const stock = system + pendingLive(col)
     const count = counts[col]
     const hasCount = count !== undefined && count !== ''
-    const difference = hasCount ? num(count) - system : 0
-    return { system, reasons, hasCount, difference, unexplained: hasCount ? difference - reasons : 0, closing: system + reasons }
+    const difference = hasCount ? num(count) - stock : 0
+    return { system, stock, reasons, hasCount, difference, unexplained: hasCount ? difference - reasons : 0, closing: stock + reasons }
   }
   const lineValue = (line: Line, col: string): number => {
     const c = data.cells[col] ?? {}
-    if (line.type === 'auto' && line.key === 'madam_pending') {
-      return num(c.madam_pending) - num(c.MADAM_PENDING) + kindValue(col, 'MADAM_PENDING', '±')
-    }
+    if (line.type === 'auto' && line.key === 'madam_pending') return pendingLive(col)
     if (line.type === 'auto' && line.key === 'mandi_pending') {
       // The balance includes what is typed for today but not saved yet.
       return num(c.mandi_pending) - num(c.MANDI_PENDING) + kindValue(col, 'MANDI_PENDING', '±')
@@ -191,10 +202,7 @@ export default function GodownSheetPage() {
     if (line.type === 'input') return kindValue(col, line.kind, line.sign)
     if (line.type === 'total') {
       const l = live(col)
-      if (line.key === 'expected_physical') {
-        return l.closing + num(c.madam_pending) - num(c.MADAM_PENDING) + kindValue(col, 'MADAM_PENDING', '±')
-      }
-      return line.key === 'system_closing' ? l.system : line.key === 'difference' ? l.difference
+      return line.key === 'system_closing' ? l.system : line.key === 'godown_stock' ? l.stock : line.key === 'difference' ? l.difference
         : line.key === 'unexplained' ? l.unexplained : l.closing
     }
     return 0
@@ -235,9 +243,10 @@ export default function GodownSheetPage() {
           <h1 className="text-xl font-semibold">Godown Sheet</h1>
           <p className="text-sm text-slate-500 max-w-3xl">
             {data.warehouse}, one day at a time, in M. Opening is Hamza&rsquo;s closing on hand; issuance is what you enter
-            DR-wise (tab &ldquo;DR-wise issuance &amp; return&rdquo;); returns come from Hamza&rsquo;s Sale File. Type PTC receipts,
-            free stock, depot transfers, RTF&rsquo;s, shop sale, D&amp;D, missing stock and swap here, then the physical count.
-            Boxes take a sum, e.g. 10+5-2. Madam pending is kept below the closing, so your closing matches Hamza&rsquo;s.
+            DR-wise (tab &ldquo;DR-wise issuance &amp; return&rdquo;; until you enter it for a day, the Sale File&rsquo;s issuance
+            stands in); returns come from Hamza&rsquo;s Sale File. Type PTC receipts, free stock, depot transfers, RTF&rsquo;s,
+            shop sale, your own lines (type the name), D&amp;D, missing stock and swap here, then the physical count.
+            Boxes take a sum, e.g. 10+5-2. Madam pending is part of the godown stock and the closing balance.
           </p>
         </div>
         <div className="flex items-center gap-2 no-print">
@@ -320,7 +329,16 @@ export default function GodownSheetPage() {
                 <tr key={i} className={strong ? 'bg-slate-50 font-bold' : ''}>
                   <td className={`sticky left-0 z-10 whitespace-nowrap ${strong ? 'bg-slate-50' : 'bg-white'}`}>
                     {'sign' in line && line.sign && <span className="inline-block w-4 text-slate-400">{line.sign}</span>}
-                    {line.label}
+                    {line.type === 'input' && line.own
+                      ? <input className="rounded border border-dashed border-slate-300 px-2 py-0.5 text-base font-semibold w-52"
+                          placeholder={`${line.label}: type a name`} value={names[line.kind] ?? ''}
+                          onChange={(e) => setNames((n) => ({ ...n, [line.kind]: e.target.value }))} />
+                      : line.label}
+                    {line.type === 'auto' && line.key === 'issued' && (
+                      <button className="ml-2 text-xs font-normal text-brand-600 underline no-print" onClick={() => setMode('drs')}>
+                        {data.has_godown_issue ? 'your DR-wise issuance' : 'from Sale File: enter yours'}
+                      </button>
+                    )}
                   </td>
                   {cols.map((c, ci) => {
                     if (line.type === 'input') {
@@ -362,8 +380,9 @@ export default function GodownSheetPage() {
       </div>
       <p className="text-xs text-slate-500">
         The opening is Hamza&rsquo;s latest closing on hand, then this sheet runs on its own lines day by day. Wholesale is the
-        mandi device&rsquo;s sales. Madam adjustment (Banam less Wasooli) from the Sale File moves from the closing to Madam
-        pending; type the pending you hold yourself (+ or −) on its line. Closing + Madam pending is the physical stock.
+        mandi device&rsquo;s sales. Madam adjustment (Banam less Wasooli) from the Sale File moves to Madam pending; type the
+        pending you hold yourself (+ or −) on its line. The line before Madam pending matches Hamza&rsquo;s closing on hand;
+        godown stock and the closing balance include Madam pending. A name typed on an own line stays for the next days.
         If your issuance and Hamza&rsquo;s Sale File differ, the check lines at the bottom show it. Mandi pending is the wholesale stock adjusted that day, typed after
         confirming (+ or −); the balance adds up every day&rsquo;s entry and it does not change the stock. Received from PTC is booked as payable to
         PTC; depot transfers as payable to / receivable from that depot; D&amp;D, missing stock, swap and the reasons as stock
@@ -420,7 +439,7 @@ function DrIssueGrid({ date, section, onSaved }: { date: string; section: 'FMC' 
   async function save() {
     setBusy(true); setMsg(''); setErr('')
     const values: Record<string, Record<string, Record<string, string>>> = {}
-    for (const [dr, col, k] of changes) ((values[dr] ??= {})[col] ??= {})[k] = edits[dr][col][k as 'issued'] || '0'
+    for (const [dr, col, k] of changes) ((values[dr] ??= {})[col] ??= {})[k] = String(calc(edits[dr][col][k as 'issued']))
     try {
       const r = await api.post<IssueSheet & { saved: { rows_changed: number } }>('godown-sheet/issues/', { date, values })
       setData(r.data); setEdits({})
@@ -483,8 +502,8 @@ function DrIssueGrid({ date, section, onSaved }: { date: string; section: 'FMC' 
                   const changed = typed(d.id, c.key) !== undefined && num(typed(d.id, c.key)) !== num(saved(d.id, c.key))
                   return (
                     <td key={c.key} className="px-1 py-0.5">
-                      <input type="number" step="0.01" inputMode="decimal" placeholder="0" data-iss={`${ri}|${ci}`}
-                        title={`Sale File: ${fmt(sf) || '0'}`}
+                      <input type="text" inputMode="decimal" placeholder="0" data-iss={`${ri}|${ci}`}
+                        title={`Sale File: ${fmt(sf) || '0'}. You can type a sum, e.g. 10+5-2`}
                         className={`w-20 rounded border px-2 py-1 text-right text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 ${changed ? 'border-amber-400 bg-amber-50' : differs ? 'border-sky-300' : 'border-slate-200'}`}
                         value={v} onFocus={(e) => e.currentTarget.select()} onKeyDown={(e) => move(e, ri, ci)}
                         onChange={(e) => setEdits((x) => ({ ...x, [d.id]: { ...(x[d.id] ?? {}), [c.key]: { ...(x[d.id]?.[c.key] ?? {}), [side]: e.target.value } } }))} />

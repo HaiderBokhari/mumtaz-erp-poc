@@ -34,8 +34,8 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry, Party
 
-from .models import (DSRChannelTarget, DSRCorrection, DSROnHand, GodownCount, GodownIssue, GodownMovement, StockLedgerEntry,
-                     Warehouse)
+from .models import (DSRChannelTarget, DSRCorrection, DSROnHand, GodownCount, GodownIssue, GodownLineName, GodownMovement,
+                     StockLedgerEntry, Warehouse)
 
 D0 = Decimal('0')
 M = GodownMovement
@@ -57,7 +57,7 @@ KIND_EFFECT = {
 REASON_KINDS = [M.KIND_TSM, M.KIND_STOLEN, M.KIND_COUNT, M.KIND_OTHER]
 # Kamran, 23 Dec 2026: typed on the sheet and counted in his closing, but no stock ledger entry
 # (the Sale File already moves the stock for those devices). Stored with the sign applied.
-BOOK_KINDS = {M.KIND_RTF: -1, M.KIND_SHOP: -1}
+BOOK_KINDS = {M.KIND_RTF: -1, M.KIND_SHOP: -1, **{k: -1 for k in M.CUSTOM_KINDS}}
 REF_PREFIX = 'GDN'
 
 
@@ -294,11 +294,14 @@ def day_sheet(day):
             'dsr_opening', 'madam_banam', 'madam_pending', *BOOK_KINDS,
             'issued_salefile', 'returned_godown', 'issue_difference', 'return_difference',
             *KIND_EFFECT, *M.MEMO_KINDS)}
+        # Kamran, 24 Dec 2026: Madam pending is stock in the godown, so it is part of his closing;
+        # system_closing (before it) is the figure that matches Hamza's closing on hand.
+        godown_stock = system_closing + g('madam_pending')
         cell['system_closing'] = str(system_closing)
-        cell['closing'] = str(system_closing + reasons)
-        cell['expected_physical'] = str(system_closing + reasons + g('madam_pending'))
+        cell['godown_stock'] = str(godown_stock)
+        cell['closing'] = str(godown_stock + reasons)
         if k in counts:
-            diff = counts[k] - system_closing
+            diff = counts[k] - godown_stock
             cell.update({'count': str(counts[k]), 'difference': str(diff), 'unexplained': str(diff - reasons)})
         cell['channels'] = {ch: str(v[k]) for ch, v in channel_sales.items() if v[k]}
         cell['packs_per_m'] = str(packs_per_m(c, col_sku.get(k)))
@@ -323,6 +326,7 @@ def day_sheet(day):
         'kinds': [{'key': k, 'label': lbl, 'sign': BOOK_KINDS.get(k) or KIND_EFFECT.get(k, (0,))[0], 'reason': k in REASON_KINDS,
                    'memo': k in M.MEMO_KINDS} for k, lbl in M.KIND_CHOICES],
         'has_godown_issue': GodownIssue.objects.filter(date=day).exists(),
+        'line_names': line_names(day),
         'has_on_hand': bool(on_hand),
     }
 
@@ -496,8 +500,16 @@ def _post_value(kind, sku, delta, day, reference, user, note):
     )
 
 
+def line_names(day):
+    """{kind: name} for Kamran's own lines: the latest name typed on or before the day."""
+    out = {}
+    for row in GodownLineName.objects.filter(date__lte=day).order_by('kind', '-date'):
+        out.setdefault(row.kind, row.name)
+    return {k: out.get(k, '') for k in M.CUSTOM_KINDS}
+
+
 @transaction.atomic
-def save_day(day, values, counts, user, notes=None):
+def save_day(day, values, counts, user, notes=None, names=None):
     """
     values: {column_key: {kind: M}} (the total for the day; a sign is applied for
     one-way kinds, signed kinds take the number as entered). counts: {column_key: M or ''}.
@@ -506,6 +518,12 @@ def save_day(day, values, counts, user, notes=None):
     _, _, col_sku = _columns()
     notes = notes or {}
     changed = 0
+    current = line_names(day)
+    for kind, name in (names or {}).items():
+        name = str(name or '').strip()[:60]
+        if kind in M.CUSTOM_KINDS and name != current[kind]:
+            GodownLineName.objects.update_or_create(date=day, kind=kind, defaults={'name': name, 'updated_by': user})
+            changed += 1
     for col, kinds in (values or {}).items():
         sku = col_sku.get(col)
         if sku is None:
