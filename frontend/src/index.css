@@ -44,15 +44,19 @@ body {
     @apply whitespace-nowrap;
   }
 
-  /* Hamza, 24 Dec 2026: the Sale File a little bigger, and only the brand header frozen. */
+  /* Hamza, 24 Dec 2026: the Sale File bigger and bold; brand header and
+     salesman names frozen. */
   .sale-grid table.data-table {
-    @apply text-base;
+    @apply text-base font-semibold text-slate-900;
   }
   .sale-grid table.data-table th {
-    @apply text-sm;
+    @apply text-sm font-bold;
+  }
+  .sale-grid table.data-table input {
+    @apply font-semibold text-slate-900;
   }
   .sale-grid .sticky.left-0 {
-    position: static;
+    @apply shadow-[1px_0_0_0_rgb(226,232,240)];
   }
 
   .badge {
