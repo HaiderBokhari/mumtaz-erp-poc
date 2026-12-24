@@ -124,6 +124,10 @@ Daily sales entry (`distribution/actual_entry.py`) has two input modes: the
 ACTUAL SALE sheet (retail/scattered by column), and the KPO's ISSUANCE /
 RETURN rows (`DRIssuance`), where sale = issued − returned is saved as the
 DR's retail sale. Amounts use the BIZOM retail (DD non-filer) price list.
+The Sale File's "Madam adjustment" tab (`distribution.DRAdjustment`, Hamza 23 Dec
+2026) takes each DR's Banam in M: company book only — it counts as the DR's sale
+on the Closing DSR, shows as Madam pending on the godown sheet, and fills the DR
+Cash Settlement's Banam FMC / NC (`dr-settlements/adjustment/`). No stock posting.
 
 ## What's fully built vs. stubbed
 

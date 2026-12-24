@@ -58,6 +58,10 @@ const LINES: Line[] = [
   { type: 'input', kind: 'MANDI_PENDING', label: 'Pending today (type after confirming)', sign: '±' },
   { type: 'auto', key: 'mandi_pending', label: 'Pending balance', sign: '±' },
   { type: 'auto', key: 'mandi_ref_day', label: 'For reference: mandi sold − BIZOM today', sign: '±', hideIfZero: true },
+  // Hamza, 23 Dec 2026: Banam from the Sale File is sold on the company book but stays here; closing less it = Hamza's.
+  { type: 'heading', label: 'Madam adjusted stock (not in closing)' },
+  { type: 'auto', key: 'madam_banam', label: 'Banam today (from the Sale File)', sign: '−' },
+  { type: 'auto', key: 'madam_pending', label: 'Madam pending balance', sign: '−' },
   { type: 'heading', label: "Your issuance / return vs Hamza's Sale File" },
   { type: 'auto', key: 'issued_salefile', label: 'Issued in the Sale File', checks: true },
   { type: 'auto', key: 'issue_difference', label: 'Issued: yours − Sale File', sign: '±', checks: true },

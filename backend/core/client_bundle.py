@@ -38,7 +38,7 @@ from accounts.models import UserProfile
 from catalog.models import Brand, Channel, ChannelPrice, CostPriceHistory, SKU
 from distribution.actual_entry import COLUMN_BY_KEY, column_matches, default_sku_name
 from distribution.models import (
-    ActualSale, DRDashboardFigure, DRIssuance, DRSettlement, PaymentReceipt, SalesOrder, SalesOrderLine, SalesReturn,
+    ActualSale, DRAdjustment, DRDashboardFigure, DRIssuance, DRSettlement, PaymentReceipt, SalesOrder, SalesOrderLine, SalesReturn,
     SalesTarget, Shop, WholesaleSale, dr_party_for,
 )
 from hr.models import CommissionRate, Employee, LeaveRequest, PayGrade, SalaryPayment
@@ -131,7 +131,7 @@ class BundleLoader:
     def _wipe(self):
         self.log('Clearing existing business data...')
         for model in [
-            DSRCorrection, DSROnHand, DSRChannelTarget, GodownIssue, GodownCount, GodownMovement, WholesaleSale, DRDashboardFigure, DRIssuance, DRSettlement, ActualSale, SalesReturn, PaymentReceipt, SalesOrderLine, SalesOrder,
+            DSRCorrection, DSROnHand, DSRChannelTarget, GodownIssue, GodownCount, GodownMovement, WholesaleSale, DRDashboardFigure, DRAdjustment, DRIssuance, DRSettlement, ActualSale, SalesReturn, PaymentReceipt, SalesOrderLine, SalesOrder,
             SalesTarget, Shop, PurchaseReturn, PurchaseOrderLine, PurchaseOrder, StockAdjustment,
             StockTransferLine, StockTransfer, StockLedgerEntry, StockLevel, SafetyStockLevel,
             Voucher, JournalLine, JournalEntry, PartyBalance, Party, SalaryPayment, LeaveRequest,

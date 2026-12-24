@@ -25,7 +25,7 @@ from catalog.models import SKU, Channel, ChannelPrice
 from warehouses.models import StockLedgerEntry, Warehouse
 
 from . import channels
-from .models import ActualSale, DRDashboardFigure, DRIssuance, dr_party_for
+from .models import ActualSale, DRAdjustment, DRDashboardFigure, DRIssuance, dr_party_for
 
 D0 = Decimal('0')
 
@@ -165,6 +165,9 @@ def day_grid(day):
     issuance = defaultdict(dict)
     for row in DRIssuance.objects.filter(date=day):
         issuance[str(row.dr_id)][row.column] = [str(row.issued_m), str(row.returned_m)]
+    adjustments = defaultdict(dict)
+    for row in DRAdjustment.objects.filter(date=day).exclude(banam_m=0):
+        adjustments[str(row.dr_id)][row.column] = str(row.banam_m)
     dashboard = {str(f.dr_id): {k: str(getattr(f, k)) for k in DRDashboardFigure.SLOTS}
                  for f in DRDashboardFigure.objects.filter(date=day)}
     return {
@@ -174,6 +177,7 @@ def day_grid(day):
         'prices': _price_lists(day, columns),
         'channels': [{'key': k, 'label': channels.LABELS[k]} for k in channels.ORDER],
         'issuance': issuance,
+        'adjustments': adjustments,
         'drs': [
             {'id': u.id, 'code': u.profile.dr_code, 'name': u.first_name or u.username,
              'channel': channels.dr_channel(u)}
@@ -321,6 +325,51 @@ def save_entry(day, user, issuance=None, values=None):
     synced = sync_retail_from_issuance(day, touched, user)
     return {'rows_changed': summary['rows_changed'] + synced['rows_changed'],
             'drs_updated': len({*map(str, values or {}), *touched})}
+
+
+def save_adjustments(day, values, user):
+    """
+    The day's Madam adjustments (Banam), {dr_id: {column_key: M}}; a cell set to 0
+    is removed. Company book only: no stock, revenue or ledger posting.
+    """
+    known = {c['key'] for c in entry_columns()}
+    for dr_id, cols in values.items():
+        dr = User.objects.get(pk=int(dr_id), groups__name=settings.ROLE_DR)
+        for key, raw in cols.items():
+            if key not in known:
+                raise ValueError(f'unknown column {key}')
+            qty = q3(raw or 0)
+            if qty < 0:
+                raise ValueError(f'{dr.first_name or dr.username}: adjustment cannot be negative')
+            if qty == 0:
+                DRAdjustment.objects.filter(date=day, dr=dr, column=key).delete()
+            else:
+                DRAdjustment.objects.update_or_create(
+                    date=day, dr=dr, column=key, defaults={'banam_m': qty, 'updated_by': user})
+
+
+def adjustment_values(day, dr_id=None):
+    """
+    {dr_id: {'fmc': Rs, 'nc': Rs, 'm': M}}: each DR's Banam for the day at the
+    BIZOM price for their retail channel (as invoiced), split cigarettes / Velo
+    like the cash slip.
+    """
+    columns = {c['key']: c for c in entry_columns()}
+    prices = _price_lists(day, list(columns.values()))
+    rows = DRAdjustment.objects.filter(date=day).select_related('dr__profile')
+    if dr_id is not None:
+        rows = rows.filter(dr_id=dr_id)
+    out = {}
+    for row in rows:
+        col = columns.get(row.column)
+        if col is None:
+            continue
+        ch = channels.price_channel_type(channels.sale_channel(channels.dr_channel(row.dr), ActualSale.BUCKET_RETAIL))
+        price = Decimal(prices.get(ch, prices.get(Channel.TYPE_DD, {})).get(row.column) or 0)
+        acc = out.setdefault(row.dr_id, {'fmc': D0, 'nc': D0, 'm': D0})
+        acc['fmc' if col['section'] == 'FMC' else 'nc'] += row.banam_m * price
+        acc['m'] += row.banam_m
+    return {k: {f: q2(v) if f != 'm' else v for f, v in acc.items()} for k, acc in out.items()}
 
 
 def save_issuance(day, values, user):

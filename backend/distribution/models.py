@@ -428,9 +428,36 @@ class DRIssuance(models.Model):
     def __str__(self):
         return f'{self.date} {self.dr} {self.column}: {self.issued_m} - {self.returned_m}'
 
+
     @property
     def sale_m(self):
         return self.issued_m - self.returned_m
+
+
+class DRAdjustment(models.Model):
+    """
+    A DR's Madam adjustment for the day, per Sale File column, in M (Hamza, 23 Dec
+    2026: "adjustment only entered in M's in the sale file"; the amount goes in the
+    cashier's register under Banam Madam). Banam = invoiced in BIZOM, stock stays in
+    the godown, so it is company-book only: it counts as the DR's sale on the Closing
+    DSR (company stock), shows as Madam pending on the godown sheet, and fills the
+    DR Cash Settlement's Banam FMC / NC amount. No stock or revenue posting.
+    """
+
+    date = models.DateField(db_index=True)
+    dr = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='adjustments')
+    column = models.CharField(max_length=10, help_text='Sheet column key, see actual_entry.SHEET_COLUMNS.')
+    banam_m = models.DecimalField(max_digits=12, decimal_places=3, default=0)
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                   related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ['date', 'dr', 'column']
+        ordering = ['-date', 'dr', 'column']
+
+    def __str__(self):
+        return f'{self.date} {self.dr} {self.column}: banam {self.banam_m}'
 
 
 class WholesaleSale(models.Model):

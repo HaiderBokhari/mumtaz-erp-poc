@@ -4,7 +4,8 @@ import { formatMoney, formatNumber } from '../utils/format'
 import ExcelButton from '../components/ExcelButton'
 
 type Bucket = 'RETAIL' | 'SCATTERED'
-type Mode = 'ISSUANCE' | Bucket | 'CLOSING'
+type Mode = 'ISSUANCE' | Bucket | 'ADJUST' | 'CLOSING'
+type AdjGrid = Record<string, Record<string, string>>
 type Section = 'FMC' | 'NC'
 type Slot = 'amount' | 'ttp' | 'wholesale' | 'incentive'
 type Dash = Record<string, Partial<Record<Slot, string>>>
@@ -30,11 +31,13 @@ interface DayResponse {
   values: Record<string, Partial<Record<Bucket, Record<string, string>>>>
   issuance: Record<string, Record<string, [string, string]>>
   dashboard: Record<string, Partial<Record<Slot, string>>>
+  adjustments?: AdjGrid
   saved?: { rows_changed: number; drs_updated: number }
 }
 
 const MODE_LABELS: Record<Mode, string> = {
   ISSUANCE: 'Issuance & Return',
+  ADJUST: 'Madam adjustment',
   CLOSING: 'Closing DSR',
   RETAIL: 'Sold in retail',
   SCATTERED: 'Sold in scattered wholesale',
@@ -97,6 +100,8 @@ export default function SalesEntryPage() {
   const [issOriginal, setIssOriginal] = useState<IssGrid>({})
   const [dash, setDash] = useState<Dash>({})
   const [dashOriginal, setDashOriginal] = useState<Dash>({})
+  const [adj, setAdj] = useState<AdjGrid>({})
+  const [adjOriginal, setAdjOriginal] = useState<AdjGrid>({})
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -123,6 +128,11 @@ export default function SalesEntryPage() {
     ]))
     setDash(d)
     setDashOriginal(clone(d))
+    const a: AdjGrid = Object.fromEntries(Object.entries(res.adjustments ?? {}).map(([k, v]) => [
+      k, Object.fromEntries(Object.entries(v).map(([c, x]) => [c, String(Number(x))])),
+    ]))
+    setAdj(a)
+    setAdjOriginal(clone(a))
   }
 
   useEffect(() => {
@@ -174,7 +184,17 @@ export default function SalesEntryPage() {
     }
     return out
   }, [dash, dashOriginal])
-  const changeCount = count(changes) + count(issChanges) + Object.values(dashChanges).reduce((n, v) => n + Object.keys(v).length, 0)
+  const adjChanges = useMemo(() => {
+    const out: AdjGrid = {}
+    for (const id of new Set([...Object.keys(adj), ...Object.keys(adjOriginal)])) {
+      for (const key of new Set([...Object.keys(adj[id] ?? {}), ...Object.keys(adjOriginal[id] ?? {})])) {
+        if (num(adj[id]?.[key]) !== num(adjOriginal[id]?.[key])) out[id] = { ...(out[id] ?? {}), [key]: String(num(adj[id]?.[key])) }
+      }
+    }
+    return out
+  }, [adj, adjOriginal])
+  const changeCount = count(changes) + count(issChanges)
+    + [dashChanges, adjChanges].reduce((t, o) => t + Object.values(o).reduce((n, v) => n + Object.keys(v).length, 0), 0)
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => { if (changeCount) e.preventDefault() }
@@ -200,9 +220,10 @@ export default function SalesEntryPage() {
       if (Object.keys(issChanges).length) body.issuance = issChanges
       if (Object.keys(changes).length) body.values = changes
       if (Object.keys(dashChanges).length) body.dashboard = dashChanges
+      if (Object.keys(adjChanges).length) body.adjustments = adjChanges
       const res = (await api.post<DayResponse>('actual-sales/day/', body)).data
       const rows = res.saved?.rows_changed ?? 0
-      const drs = new Set([...Object.keys(issChanges), ...Object.keys(changes), ...Object.keys(dashChanges)])
+      const drs = new Set([...Object.keys(issChanges), ...Object.keys(changes), ...Object.keys(dashChanges), ...Object.keys(adjChanges)])
       apply(res)
       setMessage(`Saved for ${drs.size} DR(s): ${rows} sale line(s) changed. Stock, the DR's account and commission are updated.`)
     } catch (err: any) {
@@ -241,11 +262,13 @@ export default function SalesEntryPage() {
   }, [data, grid, iss, issOriginal])
 
   // Each DR's whole-day amount (retail + scattered, all brands), to compare with the BIZOM dashboard.
-  const dayAmount = useMemo(() => {
+  const { dayAmount, dayM } = useMemo(() => {
     const out: Record<string, number> = {}
-    if (!data) return out
+    const outM: Record<string, number> = {}
+    if (!data) return { dayAmount: out, dayM: outM }
     for (const dr of data.drs) {
       let rs = 0
+      let m = 0
       for (const c of data.columns) {
         const sides = iss[dr.id]?.[c.key]
         const fromIssuance = sides && (num(sides.issued) || num(sides.returned) || num(issOriginal[dr.id]?.[c.key]?.issued))
@@ -255,11 +278,28 @@ export default function SalesEntryPage() {
           : num(grid[dr.id]?.RETAIL?.[c.key])
         rs += retail * num(data.prices[saleChannel(dr, 'RETAIL')]?.[c.key])
         rs += num(grid[dr.id]?.SCATTERED?.[c.key]) * num(data.prices[saleChannel(dr, 'SCATTERED')]?.[c.key])
+        m += retail + num(grid[dr.id]?.SCATTERED?.[c.key])
       }
       out[dr.id] = rs
+      outM[dr.id] = m
+    }
+    return { dayAmount: out, dayM: outM }
+  }, [data, grid, iss, issOriginal])
+
+  // Madam Banam counts as the DR's retail-channel sale on the company book (Closing DSR, Hamza 23 Dec 2026).
+  const companyByChannel = useMemo(() => {
+    const out: Record<string, Record<string, number>> = clone(colByChannel)
+    if (!data) return out
+    for (const dr of data.drs) {
+      for (const [key, v] of Object.entries(adj[dr.id] ?? {})) {
+        if (!num(v)) continue
+        const ch = saleChannel(dr, 'RETAIL')
+        out[ch] = out[ch] ?? {}
+        out[ch][key] = (out[ch][key] ?? 0) + num(v)
+      }
     }
     return out
-  }, [data, grid, iss, issOriginal])
+  }, [data, colByChannel, adj])
 
   if (!data) return <div className="text-slate-500">Loading...</div>
 
@@ -307,7 +347,7 @@ export default function SalesEntryPage() {
 
       <div className="flex flex-wrap items-end justify-between gap-2 border-b border-slate-200 no-print">
         <div className="flex gap-1">
-          {(['ISSUANCE', ...BUCKETS, 'CLOSING'] as Mode[]).map((m) => (
+          {(['ISSUANCE', ...BUCKETS, 'ADJUST', 'CLOSING'] as Mode[]).map((m) => (
             <button
               key={m}
               onClick={() => setMode(m)}
@@ -322,7 +362,13 @@ export default function SalesEntryPage() {
       </div>
 
       {mode === 'CLOSING' ? (
-        <ClosingDSR date={date} cols={cols} refreshKey={String(loadTick)} colByChannel={colByChannel} unsaved={changeCount} />
+        <ClosingDSR date={date} cols={cols} refreshKey={String(loadTick)} colByChannel={companyByChannel} unsaved={changeCount}
+          banam={Object.fromEntries(cols.map((c) => [c.key, data.drs.reduce((t, dr) => t + num(adj[dr.id]?.[c.key]), 0)]))} />
+      ) : mode === 'ADJUST' ? (
+        <AdjustmentTable
+          data={data} cols={cols} adj={adj} original={adjOriginal} price={price} dayAmount={dayAmount} dayM={dayM}
+          onChange={(drId, key, v) => setAdj((a) => ({ ...a, [drId]: { ...(a[drId] ?? {}), [key]: v } }))}
+        />
       ) : mode === 'ISSUANCE' ? (
         <IssuanceTable
           stock={stock}
@@ -647,6 +693,97 @@ function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal
   )
 }
 
+/**
+ * Madam adjustment (Hamza, 23 Dec 2026): each DR's Banam for the day in M, by brand. Invoiced in
+ * BIZOM but the stock stays in the godown, so Company = Actual + Banam. The amount fills the DR
+ * Cash Settlement's Banam FMC / NC; the Closing DSR counts it in the DR's channel; the godown
+ * sheet shows it as Madam pending. No stock, revenue or commission change.
+ */
+function AdjustmentTable({ data, cols, adj, original, price, dayAmount, dayM, onChange }: {
+  data: DayResponse
+  cols: Column[]
+  adj: AdjGrid
+  original: AdjGrid
+  price: (dr: DR, bucket: Bucket, key: string) => number
+  dayAmount: Record<string, number>
+  dayM: Record<string, number>
+  onChange: (drId: number, key: string, value: string) => void
+}) {
+  const rowM = (dr: DR) => cols.reduce((s, c) => s + num(adj[dr.id]?.[c.key]), 0)
+  const rowRs = (dr: DR, sec?: Section) => cols.filter((c) => !sec || c.section === sec)
+    .reduce((s, c) => s + num(adj[dr.id]?.[c.key]) * price(dr, 'RETAIL', c.key), 0)
+  const tot = (f: (dr: DR) => number) => data.drs.reduce((s, dr) => s + f(dr), 0)
+  const colTotal = (key: string) => data.drs.reduce((s, dr) => s + num(adj[dr.id]?.[key]), 0)
+  const m2 = (v: number) => (Math.abs(v) < 0.0005 ? '' : formatNumber(v.toFixed(2)))
+  const rs = (v: number) => (Math.abs(v) < 0.5 ? '' : formatMoney(v))
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-slate-600 max-w-4xl">
+        Type each DR&rsquo;s <b>Madam Banam</b> in M (invoiced in BIZOM, stock stays in the godown). Company = Actual + Banam.
+        The Banam amount fills the DR Cash Settlement (Banam FMC / NC); the Closing DSR counts it as that DR&rsquo;s
+        sale; the godown sheet shows it as Madam pending. Stock and commission follow the actual sale only.
+      </p>
+      <div className="card overflow-auto max-h-[calc(100vh-16rem)]">
+        <table className="data-table">
+          <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
+            <GroupHeader cols={cols} lead={1} trail={7} />
+            <tr>
+              <th className="sticky left-0 z-30 bg-white">DR</th>
+              {cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
+              <th className="text-right">Banam M</th>
+              <th className="text-right">Banam FMC Rs</th>
+              <th className="text-right">Banam NC Rs</th>
+              <th className="text-right">Actual M</th>
+              <th className="text-right">Company M</th>
+              <th className="text-right">Actual Rs</th>
+              <th className="text-right">Company Rs</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.drs.map((dr, di) => (
+              <tr key={dr.id}>
+                <td className="sticky left-0 z-10 bg-white whitespace-nowrap"><DRCell dr={dr} /></td>
+                {cols.map((c, ci) => (
+                  <td key={c.key} className="px-1 py-1">
+                    <input
+                      type="number" step="0.01" min="0" inputMode="decimal"
+                      className={cellClass(num(adj[dr.id]?.[c.key]) !== num(original[dr.id]?.[c.key]))}
+                      value={adj[dr.id]?.[c.key] ?? ''} placeholder="0" data-gcell={`${di}|${ci}`}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onKeyDown={(e) => moveGridFocus(e, di, ci, cols.length, data.drs.length)}
+                      onChange={(e) => onChange(dr.id, c.key, e.target.value)}
+                    />
+                  </td>
+                ))}
+                <td className="text-right font-medium">{m2(rowM(dr))}</td>
+                <td className="text-right">{rs(rowRs(dr, 'FMC'))}</td>
+                <td className="text-right">{rs(rowRs(dr, 'NC'))}</td>
+                <td className="text-right">{m2(dayM[dr.id] ?? 0)}</td>
+                <td className="text-right font-medium">{m2((dayM[dr.id] ?? 0) + rowM(dr))}</td>
+                <td className="text-right">{rs(dayAmount[dr.id] ?? 0)}</td>
+                <td className="text-right font-medium">{rs((dayAmount[dr.id] ?? 0) + rowRs(dr))}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr className="font-semibold bg-slate-50">
+              <td className="py-2 px-3 sticky left-0 z-10 bg-slate-50">Total</td>
+              {cols.map((c) => <td key={c.key} className="text-right px-3">{m2(colTotal(c.key))}</td>)}
+              <td className="text-right px-3">{m2(tot(rowM))}</td>
+              <td className="text-right px-3">{rs(tot((dr) => rowRs(dr, 'FMC')))}</td>
+              <td className="text-right px-3">{rs(tot((dr) => rowRs(dr, 'NC')))}</td>
+              <td className="text-right px-3">{m2(tot((dr) => dayM[dr.id] ?? 0))}</td>
+              <td className="text-right px-3">{m2(tot((dr) => (dayM[dr.id] ?? 0) + rowM(dr)))}</td>
+              <td className="text-right px-3">{rs(tot((dr) => dayAmount[dr.id] ?? 0))}</td>
+              <td className="text-right px-3">{rs(tot((dr) => (dayAmount[dr.id] ?? 0) + rowRs(dr)))}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, onChange, stock }: {
   stock: Record<string, GodownCell> | null
   data: DayResponse
@@ -761,8 +898,9 @@ type DsrColumn = Column & { base?: string; bizom_name?: string }
 type DsrCell = Record<string, string> & { dsr_corrections?: Record<string, string>; on_hand?: string }
 const DSR_SALE_ROWS = ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
 
-function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
+function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved, banam }: {
   date: string; cols: Column[]; refreshKey: string; colByChannel: Record<string, Record<string, number>>; unsaved: number
+  banam: Record<string, number>
 }) {
   const [cells, setCells] = useState<Record<string, DsrCell> | null>(null)
   const [dsrCols, setDsrCols] = useState<DsrColumn[] | null>(null)
@@ -829,6 +967,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
     { label: 'Shop sale', get: (c) => fig(c, 'SHOP'), edit: 'SHOP' },
     { label: 'Transfer', get: transfer },
     { label: 'Total sale', get: totalSale, strong: true },
+    { label: 'of which Madam adjustment (Banam)', get: (c) => banam[c] ?? 0 },
     { label: 'Free stock', get: (c) => v(c, 'FREE_STOCK') },
     { label: 'D&D', get: (c) => Math.abs(v(c, 'DND')) },
     { label: 'Short outer (missing from CBC)', get: (c) => Math.abs(v(c, 'MISSING_CBC')) },

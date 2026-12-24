@@ -14,7 +14,7 @@ from warehouses.models import StockLedgerEntry
 
 from .bizom_upload import import_bizom_file
 from .imports import TEMPLATE_COLUMNS, import_ptc_sales_file
-from .actual_entry import day_grid, save_dashboard, save_entry
+from .actual_entry import adjustment_values, day_grid, save_adjustments, save_dashboard, save_entry
 from .models import ActualSale, DRSettlement, PaymentReceipt, SalesOrder, SalesReturn, SalesTarget, Shop
 from .serializers import (
     DRSettlementSerializer, PaymentReceiptSerializer, SalesOrderSerializer, SalesReturnSerializer,
@@ -76,6 +76,8 @@ class ActualSaleViewSet(viewsets.ReadOnlyModelViewSet):
                 with transaction.atomic():
                     if 'dashboard' in request.data:
                         save_dashboard(day, request.data.get('dashboard') or {}, request.user)
+                    if 'adjustments' in request.data:
+                        save_adjustments(day, request.data.get('adjustments') or {}, request.user)
                     if 'issuance' in request.data or 'values' in request.data:
                         summary = save_entry(day, request.user, issuance=request.data.get('issuance'),
                                              values=request.data.get('values'))
@@ -126,6 +128,19 @@ class DRSettlementViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
+
+    @action(detail=False, methods=['get'])
+    def adjustment(self, request):
+        """?dr=&date=: the DR's Banam FMC / NC Rs from the Sale File's Adjustments tab, to fill the slip."""
+        import datetime
+
+        try:
+            day = datetime.date.fromisoformat(request.query_params.get('date', ''))
+            dr_id = int(request.query_params.get('dr', ''))
+        except ValueError:
+            return Response({'detail': 'dr and date (YYYY-MM-DD) are required'}, status=400)
+        v = adjustment_values(day, dr_id).get(dr_id, {})
+        return Response({'fmc': str(v.get('fmc', 0)), 'nc': str(v.get('nc', 0)), 'm': str(v.get('m', 0))})
 
     @action(detail=True, methods=['post'])
     def post_to_ledger(self, request, pk=None):

@@ -213,6 +213,7 @@ def day_sheet(day):
     rows['shop_sale'] = by_group_sales['shop']
 
     _mandi_pending(day, sku_col, rows)
+    _madam_pending(day, rows)
     _dsr_opening(day, sku_col, wh_ids, rows)
 
     dsr_cols = dsr_columns(columns)
@@ -233,6 +234,7 @@ def day_sheet(day):
         cell = {key: str(rows[key][k]) for key in (
             'opening', 'po_received', 'other_transfers', 'other_adjustments', 'issued', 'returned',
             'direct_sales', 'rtf', 'shop_sale', 'wholesale', 'mandi_pending', 'mandi_ref_day', 'dsr_opening',
+            'madam_banam', 'madam_pending',
             'issued_salefile', 'returned_godown', 'issue_difference', 'return_difference',
             *KIND_EFFECT, *M.MEMO_KINDS)}
         cell['system_closing'] = str(system_closing)
@@ -318,7 +320,7 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
     into the system, plus every earlier day's receipts / free stock / transfers /
     D&D / missing, less every earlier day's sale-file sales.
     """
-    from distribution.models import ActualSale
+    from distribution.models import ActualSale, DRAdjustment
 
     out = rows['dsr_opening']
     skus = list(sku_col)
@@ -346,10 +348,28 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
     for r in (ActualSale.objects.filter(date__lt=day, sku_id__in=skus, **after)
               .values('sku_id').annotate(q=Sum('quantity_m'))):
         out[sku_col[r['sku_id']]] -= r['q']
+    # Madam Banam (Hamza, 23 Dec 2026): invoiced in BIZOM, so it is a sale on the company book.
+    for r in (DRAdjustment.objects.filter(date__lt=day, **after)
+              .values('column').annotate(q=Sum('banam_m'))):
+        out[r['column']] -= r['q']
     # Hamza's corrections on earlier days' Closing DSR (DSR only, 17 Dec 2026).
     for r in (DSRCorrection.objects.filter(date__lt=day, **after)
               .values('column', 'row').annotate(q=Sum('quantity_m'))):
         out[r['column']] += _dsr_sign(r['row']) * r['q']
+
+
+def _madam_pending(day, rows):
+    """
+    Madam adjusted stock (Hamza, 23 Dec 2026): Banam entered on the Sale File is sold
+    on the company book but stays in the godown, so Akhtar shows it as (-) pending and
+    his closing less it matches Hamza's. A memo, like mandi pending: no stock change.
+    """
+    from distribution.models import DRAdjustment
+
+    for r in DRAdjustment.objects.filter(date=day).values('column').annotate(q=Sum('banam_m')):
+        rows['madam_banam'][r['column']] += r['q']
+    for r in DRAdjustment.objects.filter(date__lte=day).values('column').annotate(q=Sum('banam_m')):
+        rows['madam_pending'][r['column']] += r['q']
 
 
 def _mandi_pending(day, sku_col, rows):

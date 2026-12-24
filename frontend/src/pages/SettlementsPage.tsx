@@ -61,6 +61,15 @@ export default function SettlementsPage() {
     diff: acc.diff + n(r.difference),
   }), { sale: 0, banam: 0, wasooli: 0, cash: 0, bank: 0, credit: 0, diff: 0 }), [rows])
 
+  // Banam comes from the Sale File's Madam adjustment tab (Hamza, 23 Dec 2026); the KPO can still change it.
+  useEffect(() => {
+    const day = form.date || date
+    if (!showForm || !form.dr || !day) return
+    api.get<{ fmc: string; nc: string }>('dr-settlements/adjustment/', { params: { dr: form.dr, date: day } })
+      .then((res) => setForm((f) => ({ ...f, madam_banam_fmc: res.data.fmc, madam_banam_nc: res.data.nc })))
+      .catch(() => {})
+  }, [showForm, form.dr, form.date, date])
+
   // Live slip arithmetic for the entry form, same rule as the server.
   const formCash = DENOMINATIONS.reduce((sum, d) => sum + d * n(form[`notes_${d}` as NoteKey]), 0)
   const formTotal = formCash + n(form.bank_transfer_1) + n(form.bank_transfer_2) + n(form.bank_transfer_3)
@@ -138,8 +147,8 @@ export default function SettlementsPage() {
                 {field('total_sale', 'Total sale (BIZOM)', { required: true })}
                 {field('fbr', 'FBR')}
                 {field('scattered_wholesale', 'Scattered wholesale')}
-                {field('madam_banam_fmc', 'Adjustment FMC (Madam Banam)')}
-                {field('madam_banam_nc', 'Adjustment NC (Madam Banam)')}
+                {field('madam_banam_fmc', 'Adjustment FMC (Madam Banam, from the Sale File)')}
+                {field('madam_banam_nc', 'Adjustment NC (Madam Banam, from the Sale File)')}
                 {field('madam_wasooli', 'Madam Wasooli')}
               </div>
             </div>
