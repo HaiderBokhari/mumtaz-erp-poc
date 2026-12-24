@@ -134,6 +134,14 @@ running book since 23 Dec 2026: it restarts from Hamza's latest closing on hand
 and the Madam adjustment; Madam pending (memo) sits below the closing. Music Edition
 packs and CbPMO LEP are SKUs of their own (`client_updates._split_packs`).
 
+**Stock cut-over, 23 Dec 2026 (team request, 24 Dec):** `client_updates._stock_reset` posted one
+`ADJUSTMENT` per SKU (reference `RESET-20261223`, dated 23 Dec 23:59) bringing Sargodha HQ to Hamza's
+23 Dec closing on hand and the adjusted godown `SGD-ADJ` to 0, valued at cost in one journal (inventory
+→ 5100 inventory adjustments). Reason: the Sale File wasn't saved daily Oct–22 Dec and `SGD-ADJ` held
+the whole BIZOM-vs-actual history. Kamran's Madam pending stays a memo on his godown sheet until its
+signs and the Velo figures are confirmed. It runs once (skips if the reference exists); balances go by
+each entry's business day (ACT-/GDN- references carry it), not by when it was saved.
+
 ## What's fully built vs. stubbed
 
 **Fully built** (models + API + Django admin, most with a frontend page):

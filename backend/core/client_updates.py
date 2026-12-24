@@ -192,6 +192,7 @@ class UpdateApplier:
         self._dsr_targets()
         self._dsr_on_hand()
         self._godown_memo()
+        self._stock_reset()
         self._targets()
         self._expenses()
         self.log('Client updates applied.')
@@ -499,6 +500,91 @@ class UpdateApplier:
             save_day(day, {col: {spec['kind']: str(q)} for col, q in spec['values'].items()}, {}, self.owner)
             total = sum(Decimal(str(q)) for q in spec['values'].values())
             self.log(f"Godown {spec['kind'].lower().replace('_', ' ')} {day}: {len(spec['values'])} figures, {total:,.2f} M")
+
+    def _stock_reset(self):
+        """
+        Cut-over of the system's stock to the team's figures (team request, 24 Dec 2026: Hamza's
+        closing on hand is the stock; the Sale File was not saved daily Oct - 22 Dec, so the
+        ledger still carried those months' sales, and the adjusted godown held the whole
+        BIZOM-vs-actual history). One ADJUSTMENT per SKU dated the day's end brings Sargodha HQ to
+        Hamza's closing on hand and the adjusted godown (SGD-ADJ) to 0; Kamran's Madam pending
+        stays on his godown sheet until its signs and the Velo figures are confirmed. Valued at cost
+        in one journal (stock written down to inventory adjustments). Runs once per date.
+        spec: {date, note}.
+        """
+        from warehouses.godown import _columns
+        from warehouses.models import DSROnHand, StockLedgerEntry, Warehouse
+
+        spec = self.u.get('stock_reset')
+        if not spec:
+            return
+        day = datetime.date.fromisoformat(spec['date'])
+        reference = f'RESET-{day:%Y%m%d}'
+        if StockLedgerEntry.objects.filter(reference=reference).exists():
+            self.log(f'Stock reset {day}: already done')
+            return
+        on_hand = dict(DSROnHand.objects.filter(date=day).values_list('column', 'quantity_m'))
+        hq = Warehouse.objects.filter(is_head_office=True).first()
+        adj = Warehouse.objects.filter(code='SGD-ADJ').first()
+        if not on_hand or not hq:
+            self.log(f'Stock reset {day}: no closing on hand for the day, skipped')
+            return
+        _, sku_col, col_sku = _columns()
+        when = timezone.make_aware(datetime.datetime.combine(day, datetime.time(23, 59)))
+        note = f"Stock reset to the team's figures ({spec.get('note', 'team request')})"
+
+        def business_day(reference, created_at):
+            # The Sale File (ACT-...-YYYYMMDD) and godown sheet (GDN-YYYYMMDD-...) carry their day in the
+            # reference; a day saved later is still that day's stock.
+            m = re.search(r'(?:^ACT-.*-|^GDN-)(\d{8})', reference or '')
+            if m:
+                return datetime.datetime.strptime(m.group(1), '%Y%m%d').date()
+            return timezone.localtime(created_at).date()
+
+        def balances(wh):
+            out = {}
+            for sku_id, q, ref, at in (StockLedgerEntry.objects.filter(warehouse=wh)
+                                       .values_list('sku_id', 'quantity_change', 'reference', 'created_at')):
+                if business_day(ref, at) <= day:
+                    out[sku_id] = out.get(sku_id, Decimal('0')) + q
+            return out
+
+        targets = []   # (warehouse, sku_id, target)
+        hq_bal = balances(hq)
+        for sku_id, col in sku_col.items():
+            primary = col_sku[col].id == sku_id
+            targets.append((hq, sku_id, on_hand.get(col, Decimal('0')) if primary else Decimal('0')))
+        # Hamza's on hand is the whole godown: stock on SKUs with no Sale File column (e.g. PTC invoice
+        # lines whose code was never matched to a brand) is already counted under the real brands.
+        unmapped = [k for k, q in hq_bal.items() if q and k not in sku_col]
+        targets += [(hq, sku_id, Decimal('0')) for sku_id in unmapped]
+        if adj:
+            targets += [(adj, sku_id, Decimal('0')) for sku_id in balances(adj)]
+        adj_bal = balances(adj) if adj else {}
+        from catalog.models import SKU
+        skus = SKU.objects.in_bulk([t[1] for t in targets])
+        value, moved = Decimal('0'), {hq.code: Decimal('0'), 'SGD-ADJ': Decimal('0')}
+        for wh, sku_id, target in targets:
+            current = (hq_bal if wh == hq else adj_bal).get(sku_id, Decimal('0'))
+            delta = target - current
+            if not delta:
+                continue
+            entry = StockLedgerEntry.objects.create(warehouse=wh, sku_id=sku_id, entry_type=StockLedgerEntry.ADJUSTMENT,
+                                                    quantity_change=delta, reference=reference, created_by=self.owner,
+                                                    notes=note)
+            StockLedgerEntry.objects.filter(pk=entry.pk).update(created_at=when)
+            value += delta * skus[sku_id].current_cost_price
+            moved[wh.code] = moved.get(wh.code, Decimal('0')) + delta
+        value = value.quantize(Decimal('0.01'))
+        if value:
+            inv, adjust = ChartOfAccount.INVENTORY, ChartOfAccount.INVENTORY_ADJUSTMENTS
+            lines = ([{'account': inv, 'debit': value}, {'account': adjust, 'credit': value}] if value > 0
+                     else [{'account': adjust, 'debit': -value}, {'account': inv, 'credit': -value}])
+            JournalEntry.create_posted(source=JournalEntry.SOURCE_STOCK_ADJUSTMENT, date=day, reference=reference,
+                                       lines=lines, narration=note, created_by=self.owner)
+        names = [skus[k].name for k in unmapped]
+        self.log(f'Stock reset {day}: HQ {moved.get(hq.code, 0):+,.3f} M, adjusted godown {moved.get("SGD-ADJ", 0):+,.3f} M, '
+                 f'value {value:+,.2f} at cost' + (f'; set to 0 (not on the on hand list): {", ".join(names)}' if names else ''))
 
     def _dsr_targets(self):
         from warehouses.models import DSRChannelTarget

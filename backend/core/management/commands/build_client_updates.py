@@ -45,6 +45,7 @@ class Command(BaseCommand):
             'dsr_targets': manual.get('dsr_targets', []),
             'dsr_on_hand': manual.get('dsr_on_hand', []),
             'godown_memo': manual.get('godown_memo', []),
+            'stock_reset': manual.get('stock_reset'),
         }
         for spec in manual.get('targets', []):
             rows = read_targets(os.path.join(opts['source'], spec['file']))
