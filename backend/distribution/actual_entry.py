@@ -19,6 +19,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.db.models import Sum
 
 from accounting.models import ChartOfAccount, JournalEntry
 from catalog.models import SKU, Channel, ChannelPrice
@@ -182,6 +183,7 @@ def day_grid(day):
         'channels': [{'key': k, 'label': channels.LABELS[k]} for k in channels.ORDER],
         'issuance': issuance,
         'adjustments': adjustments,
+        'adjustment_month': adjustment_month(day),
         'drs': [
             {'id': u.id, 'code': u.profile.dr_code, 'name': u.first_name or u.username,
              'channel': channels.dr_channel(u)}
@@ -375,6 +377,25 @@ def adjustment_values(day, dr_id=None):
             acc['fmc' if col['section'] == 'FMC' else 'nc'] += row.banam_m * price
         acc['m'] += row.banam_m
     return {k: {f: q2(v) if f != 'm' else v for f, v in acc.items()} for k, acc in out.items()}
+
+
+def adjustment_month(day):
+    """
+    Madam adjustment for the month before the day (Hamza, 24 Dec 2026: "total of that adjust
+    stock daily and monthly"): M per column and the Banam FMC / NC and Wasooli amounts. The
+    screen adds the day itself from what is typed.
+    """
+    first = day.replace(day=1)
+    out = {'m': defaultdict(lambda: D0), 'fmc': D0, 'nc': D0, 'wasooli': D0}
+    for r in (DRAdjustment.objects.filter(date__gte=first, date__lt=day)
+              .values('column').annotate(q=Sum('banam_m'))):
+        out['m'][r['column']] += r['q']
+    for d in (DRAdjustment.objects.filter(date__gte=first, date__lt=day)
+              .values_list('date', flat=True).distinct()):
+        for acc in adjustment_values(d).values():
+            for f in ('fmc', 'nc', 'wasooli'):
+                out[f] += acc[f]
+    return {'m': {k: str(v) for k, v in out['m'].items() if v}, **{f: str(q2(out[f])) for f in ('fmc', 'nc', 'wasooli')}}
 
 
 def save_issuance(day, values, user):

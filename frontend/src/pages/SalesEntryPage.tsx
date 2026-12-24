@@ -32,6 +32,7 @@ interface DayResponse {
   issuance: Record<string, Record<string, [string, string]>>
   dashboard: Record<string, Partial<Record<Slot, string>>>
   adjustments?: AdjGrid
+  adjustment_month?: { m: Record<string, string>; fmc: string; nc: string; wasooli: string }
   saved?: { rows_changed: number; drs_updated: number }
 }
 
@@ -797,8 +798,48 @@ function AdjustmentTable({ data, cols, adj, original, price, dayAmount, dayM, on
   const colTotal = (key: string) => data.drs.reduce((s, dr) => s + num(adj[dr.id]?.[key]), 0)
   const m2 = (v: number) => (Math.abs(v) < 0.0005 ? '' : formatNumber(v.toFixed(2)))
   const rs = (v: number) => (Math.abs(v) < 0.5 ? '' : formatMoney(v))
+  // Hamza, 24 Dec 2026: the adjustment's total for the day and for the month, cigarettes and Velo.
+  const sectionOf = Object.fromEntries(data.columns.map((c) => [c.key, c.section]))
+  const today = { FMC: { m: 0, rs: 0 }, NC: { m: 0, rs: 0 }, wasM: 0, wasRs: 0 }
+  for (const dr of data.drs) {
+    for (const c of data.columns) {
+      const v = num(adj[dr.id]?.[c.key])
+      if (!v) continue
+      const amount = v * price(dr, 'RETAIL', c.key)
+      if (v < 0) { today.wasM -= v; today.wasRs -= amount; continue }
+      const sec = c.section === 'NC' ? 'NC' : 'FMC'
+      today[sec].m += v
+      today[sec].rs += amount
+    }
+  }
+  const month = data.adjustment_month
+  const before = { FMC: 0, NC: 0, was: 0 }
+  for (const [k, v] of Object.entries(month?.m ?? {})) {
+    const n = Number(v)
+    if (n < 0) before.was -= n
+    else before[sectionOf[k] === 'NC' ? 'NC' : 'FMC'] += n
+  }
+  const box = (title: string, fmcM: number, fmcRs: number, ncM: number, ncRs: number, wasM: number, wasRs: number) => (
+    <div className="card p-3 min-w-[20rem]">
+      <div className="text-sm font-bold text-slate-700 mb-1">{title}</div>
+      <table className="text-sm w-full">
+        <thead><tr className="text-slate-500"><th className="text-left font-medium" /><th className="text-right font-medium">M</th><th className="text-right font-medium">Rs</th></tr></thead>
+        <tbody className="font-semibold">
+          <tr><td>Banam FMC</td><td className="text-right">{m2(fmcM) || '0'}</td><td className="text-right">{rs(fmcRs) || '0'}</td></tr>
+          <tr><td>Banam NC</td><td className="text-right">{m2(ncM) || '0'}</td><td className="text-right">{rs(ncRs) || '0'}</td></tr>
+          <tr className="border-t"><td>Total Banam</td><td className="text-right">{m2(fmcM + ncM) || '0'}</td><td className="text-right">{rs(fmcRs + ncRs) || '0'}</td></tr>
+          <tr className="text-rose-700"><td>Wasooli</td><td className="text-right">{m2(wasM) || '0'}</td><td className="text-right">{rs(wasRs) || '0'}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  )
   return (
     <div className="space-y-2">
+      <div className="flex flex-wrap gap-3">
+        {box(`Today (${data.date})`, today.FMC.m, today.FMC.rs, today.NC.m, today.NC.rs, today.wasM, today.wasRs)}
+        {box(`This month (1st to ${data.date.slice(8)})`, before.FMC + today.FMC.m, num(month?.fmc) + today.FMC.rs,
+          before.NC + today.NC.m, num(month?.nc) + today.NC.rs, before.was + today.wasM, num(month?.wasooli) + today.wasRs)}
+      </div>
       <p className="text-sm text-slate-600 max-w-4xl">
         Type each DR&rsquo;s <b>Madam Banam</b> in M (invoiced in BIZOM, stock stays in the godown); <b>Wasooli</b> (sold
         without a BIZOM invoice) as a minus. Company = Actual + Banam &minus; Wasooli.
@@ -858,6 +899,12 @@ function AdjustmentTable({ data, cols, adj, original, price, dayAmount, dayM, on
               <td className="text-right px-3">{m2(tot((dr) => (dayM[dr.id] ?? 0) + rowM(dr)))}</td>
               <td className="text-right px-3">{rs(tot((dr) => dayAmount[dr.id] ?? 0))}</td>
               <td className="text-right px-3">{rs(tot((dr) => (dayAmount[dr.id] ?? 0) + rowRs(dr)))}</td>
+            </tr>
+            <tr className="font-semibold bg-amber-50">
+              <td className="py-2 px-3 sticky left-0 z-10 bg-amber-50 whitespace-nowrap">Month to date</td>
+              {cols.map((c) => <td key={c.key} className="text-right px-3">{m2(num(month?.m?.[c.key]) + colTotal(c.key))}</td>)}
+              <td className="text-right px-3">{m2(cols.reduce((t, c) => t + num(month?.m?.[c.key]) + colTotal(c.key), 0))}</td>
+              <td colSpan={6} />
             </tr>
           </tfoot>
         </table>
