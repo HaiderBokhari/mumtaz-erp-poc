@@ -65,8 +65,8 @@ export default function SettlementsPage() {
   useEffect(() => {
     const day = form.date || date
     if (!showForm || !form.dr || !day) return
-    api.get<{ fmc: string; nc: string }>('dr-settlements/adjustment/', { params: { dr: form.dr, date: day } })
-      .then((res) => setForm((f) => ({ ...f, madam_banam_fmc: res.data.fmc, madam_banam_nc: res.data.nc })))
+    api.get<{ fmc: string; nc: string; wasooli: string }>('dr-settlements/adjustment/', { params: { dr: form.dr, date: day } })
+      .then((res) => setForm((f) => ({ ...f, madam_banam_fmc: res.data.fmc, madam_banam_nc: res.data.nc, madam_wasooli: res.data.wasooli })))
       .catch(() => {})
   }, [showForm, form.dr, form.date, date])
 
@@ -149,7 +149,7 @@ export default function SettlementsPage() {
                 {field('scattered_wholesale', 'Scattered wholesale')}
                 {field('madam_banam_fmc', 'Adjustment FMC (Madam Banam, from the Sale File)')}
                 {field('madam_banam_nc', 'Adjustment NC (Madam Banam, from the Sale File)')}
-                {field('madam_wasooli', 'Madam Wasooli')}
+                {field('madam_wasooli', 'Madam Wasooli (from the Sale File)')}
               </div>
             </div>
             <div className="space-y-3">

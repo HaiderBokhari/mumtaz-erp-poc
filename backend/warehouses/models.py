@@ -347,13 +347,19 @@ class GodownMovement(models.Model):
     # Kamran, 21 Dec 2026: the wholesale stock adjusted on a day, typed after confirming.
     # A memo like the Madam adjustment: no stock ledger entry, not in the closing.
     KIND_MANDI_PENDING = 'MANDI_PENDING'
-    MEMO_KINDS = [KIND_MANDI_PENDING]
+    # Hamza / Kamran, 23 Dec 2026: Madam adjusted stock kept in the godown (memo), and RTFs /
+    # shop sale typed by Kamran (counted in his closing, no ledger entry: see godown.BOOK_KINDS).
+    KIND_MADAM_PENDING = 'MADAM_PENDING'
+    KIND_RTF = 'RTF'
+    KIND_SHOP = 'SHOP_SALE'
+    MEMO_KINDS = [KIND_MANDI_PENDING, KIND_MADAM_PENDING]
     KIND_CHOICES = [
         (KIND_PTC, 'Received from PTC'), (KIND_FREE, 'Free / scheme stock'),
         (KIND_DEPOT_IN, 'Depot transfer in'), (KIND_DEPOT_OUT, 'Depot transfer out'),
         (KIND_DND, 'D&D (damaged)'), (KIND_MISSING_CBC, 'Missing stock from CBC'), (KIND_SWAP, 'Swap'),
         (KIND_TSM, 'Issued to TSM'), (KIND_STOLEN, 'Stolen'), (KIND_COUNT, 'Count correction'),
         (KIND_OTHER, 'Other'), (KIND_MANDI_PENDING, 'Mandi pending'),
+        (KIND_MADAM_PENDING, 'Madam pending'), (KIND_RTF, "RTF's"), (KIND_SHOP, 'Shop sale'),
     ]
 
     date = models.DateField(db_index=True)

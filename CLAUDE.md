@@ -128,6 +128,11 @@ The Sale File's "Madam adjustment" tab (`distribution.DRAdjustment`, Hamza 23 De
 2026) takes each DR's Banam in M: company book only — it counts as the DR's sale
 on the Closing DSR, shows as Madam pending on the godown sheet, and fills the DR
 Cash Settlement's Banam FMC / NC (`dr-settlements/adjustment/`). No stock posting.
+Minus entries are Wasooli. Kamran's godown sheet (`warehouses/godown.py`) is its own
+running book since 23 Dec 2026: it restarts from Hamza's latest closing on hand
+(`DSROnHand`), then his own lines (his DR-wise issuance, typed RTF / shop sale, D&D...)
+and the Madam adjustment; Madam pending (memo) sits below the closing. Music Edition
+packs and CbPMO LEP are SKUs of their own (`client_updates._split_packs`).
 
 ## What's fully built vs. stubbed
 

@@ -184,12 +184,14 @@ class UpdateApplier:
         self._renames()
         self._new_skus()
         self._sku_aliases()
+        self._split_packs()
         self._depot_transfers()
         self._prices()
         self._retail_rates()
         self._channels()
         self._dsr_targets()
         self._dsr_on_hand()
+        self._godown_memo()
         self._targets()
         self._expenses()
         self.log('Client updates applied.')
@@ -226,6 +228,8 @@ class UpdateApplier:
         added = []
         by_name = {_norm(s.bizom_name or s.name): s for s in SKU.objects.all()}
         for alias, target in self.u.get('sku_aliases', {}).items():
+            if _norm(alias) in by_name:
+                continue   # has its own SKU now (see _split_packs)
             sku = by_name.get(_norm(target))
             if sku is None:
                 self.log(f'SKU alias: {target} not found, {alias} left unmatched')
@@ -283,6 +287,55 @@ class UpdateApplier:
         if self.u.get('new_skus'):
             self.log(f'New SKUs: {", ".join(made) or "none (already there)"}')
         self.result['new_skus'] = made
+
+    # Hamza, 23 Dec 2026: Music Edition packs and CbPMO LEP get their own Sale File columns.
+    SPLIT_PACKS = ('music edition', 'q2 lep')
+
+    def _split_packs(self):
+        """
+        BIZOM packs that were counted under their permanent variant (aliases) become SKUs of
+        their own, at the same price list, cost and commission, so the Sale File, godown sheet
+        and Closing DSR carry them separately. The Closing DSR's old Music Edition columns
+        (ME<flavour id>) move to the new SKU's column. Idempotent.
+        """
+        from catalog.models import SKU, ChannelPrice, CostPriceHistory
+        from hr.models import CommissionRate
+        from warehouses.models import DSRCorrection, DSROnHand
+
+        made = []
+        for base in SKU.objects.exclude(bizom_aliases=''):
+            names = [n.strip() for n in base.bizom_aliases.splitlines() if n.strip()]
+            keep = []
+            for name in names:
+                if not any(k in name.lower() for k in self.SPLIT_PACKS):
+                    keep.append(name)
+                    continue
+                code = f"{base.code}-{'ME' if 'music' in name.lower() else 'LEP'}"
+                sku = SKU.objects.filter(code=code).first()
+                if sku is None:
+                    sku = SKU.objects.create(
+                        code=code, name=name, bizom_name=name, brand=base.brand, category=base.category,
+                        variant=base.variant, pack_size=base.pack_size, sticks_per_pack=base.sticks_per_pack,
+                        current_cost_price=base.current_cost_price,
+                    )
+                    ChannelPrice.objects.bulk_create([
+                        ChannelPrice(channel_id=p.channel_id, sku=sku, price=p.price, effective_from=p.effective_from,
+                                     changed_by=self.owner)
+                        for p in ChannelPrice.objects.filter(sku=base)])
+                    CostPriceHistory.objects.create(sku=sku, cost_price=base.current_cost_price, changed_by=self.owner,
+                                                    note=f'Split from {base.code}', effective_from=timezone.now())
+                    rate = CommissionRate.objects.filter(sku=base).first()
+                    CommissionRate.objects.create(sku=sku, retail_per_m=rate.retail_per_m if rate else 0,
+                                                  scattered_per_m=rate.scattered_per_m if rate else 0)
+                    made.append(name)
+                if 'music' in name.lower():
+                    for model in (DSROnHand, DSRCorrection):
+                        model.objects.filter(column=f'ME{base.id}').update(column=f'V{sku.id}')
+            if keep != names:
+                base.bizom_aliases = '\n'.join(keep)
+                base.save(update_fields=['bizom_aliases'])
+        self.log(f'Own SKUs for Music Edition / LEP packs: {", ".join(made) or "none new"}')
+        self.result['split_packs'] = made
 
     def _depot_transfers(self):
         """
@@ -436,6 +489,16 @@ class UpdateApplier:
             total = sum(Decimal(str(q)) for q in values.values())
             self.log(f'Closing on hand {day}: {result["on_hand"]} figures, {total:,.3f} M'
                      + (f'; no column for {", ".join(missing)}' if missing else ''))
+
+    def _godown_memo(self):
+        """Memo lines on Kamran's godown sheet ({date, kind, values: {column: M}}), e.g. his Madam pending."""
+        from warehouses.godown import save_day
+
+        for spec in self.u.get('godown_memo', []):
+            day = datetime.date.fromisoformat(spec['date'])
+            save_day(day, {col: {spec['kind']: str(q)} for col, q in spec['values'].items()}, {}, self.owner)
+            total = sum(Decimal(str(q)) for q in spec['values'].values())
+            self.log(f"Godown {spec['kind'].lower().replace('_', ' ')} {day}: {len(spec['values'])} figures, {total:,.2f} M")
 
     def _dsr_targets(self):
         from warehouses.models import DSRChannelTarget

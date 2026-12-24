@@ -86,7 +86,7 @@ function toIssGrid(data: DayResponse): IssGrid {
 }
 
 const cellClass = (changed: boolean) =>
-  `w-20 rounded border px-2 py-1 text-right text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 ${
+  `w-24 rounded border px-2 py-1 text-right text-base focus:outline-none focus:ring-2 focus:ring-brand-500 ${
     changed ? 'border-amber-400 bg-amber-50' : 'border-slate-200'
   }`
 
@@ -102,6 +102,13 @@ export default function SalesEntryPage() {
   const [dashOriginal, setDashOriginal] = useState<Dash>({})
   const [adj, setAdj] = useState<AdjGrid>({})
   const [adjOriginal, setAdjOriginal] = useState<AdjGrid>({})
+  // Hamza, 24 Dec 2026: the Sale File opens on the full screen (the menu comes back with the button).
+  const [full, setFull] = useState(() => localStorage.getItem('salefile_full') !== '0')
+  function toggleFull() {
+    const next = !full
+    setFull(next)
+    localStorage.setItem('salefile_full', next ? '1' : '0')
+  }
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -114,6 +121,9 @@ export default function SalesEntryPage() {
   }
 
   function apply(res: DayResponse) {
+    // Hamza, 23 Dec 2026: DD and VDD salesmen kept separate (DD first, then VDD, then the other devices).
+    const rank = (ch: string) => (ch === 'DD' ? 0 : ch === 'VDD' ? 1 : 2)
+    res = { ...res, drs: [...res.drs].sort((a, b) => rank(a.channel) - rank(b.channel) || a.code.localeCompare(b.code)) }
     loadStock(res.date)
     setLoadTick((t) => t + 1)
     setData(res)
@@ -286,6 +296,28 @@ export default function SalesEntryPage() {
     return { dayAmount: out, dayM: outM }
   }, [data, grid, iss, issOriginal])
 
+  // Hamza, 23 Dec 2026: scattered sale at the difference of retail and scattered rate goes in the Wholesale column.
+  const wsAuto = useMemo(() => {
+    const out: Record<string, number> = {}
+    if (!data) return out
+    for (const dr of data.drs) {
+      const rs = data.columns.reduce((t, c) => t + num(grid[dr.id]?.SCATTERED?.[c.key])
+        * (num(data.prices[saleChannel(dr, 'RETAIL')]?.[c.key]) - num(data.prices[saleChannel(dr, 'SCATTERED')]?.[c.key])), 0)
+      if (Math.abs(rs) >= 0.5) out[dr.id] = Math.round(rs)
+    }
+    return out
+  }, [data, grid])
+  useEffect(() => {
+    setDash((d) => {
+      let changed = false
+      const next = { ...d }
+      for (const [id, v] of Object.entries(wsAuto)) {
+        if (num(d[id]?.wholesale) !== v) { next[id] = { ...(d[id] ?? {}), wholesale: String(v) }; changed = true }
+      }
+      return changed ? next : d
+    })
+  }, [wsAuto])
+
   // Madam Banam counts as the DR's retail-channel sale on the company book (Closing DSR, Hamza 23 Dec 2026).
   const companyByChannel = useMemo(() => {
     const out: Record<string, Record<string, number>> = clone(colByChannel)
@@ -308,7 +340,7 @@ export default function SalesEntryPage() {
   const dayTotal = Object.values(byChannel).reduce((a, v) => ({ m: a.m + v.m, rs: a.rs + v.rs }), { m: 0, rs: 0 })
 
   return (
-    <div className="space-y-4">
+    <div className={full ? 'fixed inset-0 z-40 overflow-auto bg-slate-50 p-4 space-y-4' : 'space-y-4'}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Daily Sales Entry</h1>
@@ -321,6 +353,7 @@ export default function SalesEntryPage() {
         <div className="flex items-center gap-2 no-print">
           <input type="date" className="input w-auto" value={date} onChange={(e) => setDate(e.target.value)} />
           <ExcelButton filename={`${MODE_LABELS[mode]} ${date}`} />
+          <button className="btn-secondary" onClick={toggleFull}>{full ? 'Exit full screen' : 'Full screen'}</button>
           <button className="btn-primary" disabled={!changeCount || saving} onClick={save}>
             {saving ? 'Saving...' : changeCount ? `Save ${changeCount} change${changeCount > 1 ? 's' : ''}` : 'Saved'}
           </button>
@@ -373,7 +406,7 @@ export default function SalesEntryPage() {
         <IssuanceTable
           stock={stock}
           data={data} cols={cols} iss={iss} original={issOriginal} price={price} onChange={setIssCell} grid={grid}
-          dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} colByChannel={colByChannel}
+          dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} colByChannel={colByChannel} wsAuto={wsAuto}
           onDash={(drId, slot, v) => setDash((d) => ({ ...d, [drId]: { ...(d[drId] ?? {}), [slot]: v } }))}
         />
       ) : (
@@ -395,6 +428,42 @@ export default function SalesEntryPage() {
         device for RTFs); scattered wholesale by a DD DR is UWS and by a VDD DR is RWS. CbPMO includes the Q2 LEP pack. Changed cells are highlighted until saved.
       </p>
     </div>
+  )
+}
+
+/** DD, VDD and the other devices as separate blocks of the Sale File (Hamza, 23 Dec 2026). */
+const GROUP_LABEL = (ch: string) => (ch === 'DD' || ch === 'VDD' ? ch : 'Other devices')
+function groupEdge(drs: DR[], i: number) {
+  const label = GROUP_LABEL(drs[i].channel)
+  const members = drs.filter((d) => GROUP_LABEL(d.channel) === label)
+  return {
+    label, members,
+    start: i === 0 || GROUP_LABEL(drs[i - 1].channel) !== label,
+    end: i === drs.length - 1 || GROUP_LABEL(drs[i + 1].channel) !== label,
+  }
+}
+
+function GroupRow({ label, span }: { label: string; span: number }) {
+  return (
+    <tr className="bg-slate-200">
+      <td colSpan={span} className="py-1.5 px-3 font-bold text-slate-800">{label}</td>
+    </tr>
+  )
+}
+
+/** A block's total: one row, column values then total M, amount Rs and any blank trailing cells. */
+function SubtotalRow({ label, cols, value, amount, trail }: {
+  label: string; cols: Column[]; value: (k: string) => number; amount: number; trail: number
+}) {
+  const total = cols.reduce((t, c) => t + value(c.key), 0)
+  return (
+    <tr className="bg-slate-100 font-semibold">
+      <td className="py-1.5 px-3 whitespace-nowrap">{label}</td>
+      {cols.map((c) => <td key={c.key} className="text-right px-3">{Math.abs(value(c.key)) >= 0.005 ? formatNumber(value(c.key).toFixed(2)) : ''}</td>)}
+      <td className="text-right px-3">{formatNumber(total.toFixed(2))}</td>
+      <td className="text-right px-3">{formatMoney(amount)}</td>
+      {trail > 0 && <td colSpan={trail} />}
+    </tr>
   )
 }
 
@@ -501,7 +570,8 @@ function moveGridFocus(e: KeyboardEvent<HTMLInputElement>, di: number, ci: numbe
   }
 }
 
-function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash, stock, grid }: {
+function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash, stock, grid, wsAuto }: {
+  wsAuto: Record<string, number>
   stock: Record<string, GodownCell> | null
   grid: Grid
   data: DayResponse
@@ -557,7 +627,7 @@ function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal
     if (hasIssuance) totals.amount += dayAmount[dr.id] ?? 0
   }
   return (
-    <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
+    <div className="card sale-grid overflow-auto max-h-[calc(100vh-14rem)]">
       <table className="data-table">
         <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
           <GroupHeader cols={cols} lead={1} trail={7} />
@@ -569,6 +639,8 @@ function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal
             {SLOTS.map((s) => <th key={s.key} className="text-right">{s.label}</th>)}
             <th className="text-right">FBR Rs</th>
           </tr>
+        </thead>
+        <tbody>
           <tr className="text-xs text-slate-400">
             <th className="sticky left-0 z-30 bg-white font-normal">BIZOM DD rate per M</th>
             {cols.map((c) => <th key={c.key} className="text-right font-normal">{formatNumber(num(data.prices.DD?.[c.key]).toFixed(0))}</th>)}
@@ -576,15 +648,15 @@ function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal
           </tr>
           <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={7} />
           <StockOutersRow cols={cols} cells={stock} trail={7} />
-        </thead>
-        <tbody>
           {data.drs.map((dr, di) => {
             const rowTotal = (side: Side) => cols.reduce((s, c) => s + num(iss[dr.id]?.[c.key]?.[side]), 0)
             const saleTotal = cols.reduce((s, c) => s + sale(dr.id, c.key), 0)
             const amount = dayAmount[dr.id] ?? 0
             const scTotal = cols.reduce((s, c) => s + scattered(dr.id, c.key), 0)
+            const g = groupEdge(data.drs, di)
             return (
               <Fragment key={dr.id}>
+                {g.start && <GroupRow label={`${g.label} salesmen`} span={cols.length + 8} />}
                 {SIDES.map((side, i) => (
                   <tr key={side} className={i === 0 ? 'border-t-2 border-slate-200' : ''}>
                     <td className="sticky left-0 z-10 bg-white whitespace-nowrap py-0.5">
@@ -637,19 +709,28 @@ function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal
                   })}
                   <td className={`text-right font-semibold ${saleTotal < 0 ? 'text-red-600' : ''}`}>{formatNumber(saleTotal.toFixed(2))}</td>
                   <td className="text-right font-semibold">{formatMoney(amount)}</td>
-                  {SLOTS.map((s) => (
-                    <td key={s.key} className="px-1 py-0.5">
-                      <input
-                        type="number" step="1" inputMode="decimal" placeholder="—"
-                        className={`${cellClass(num(dash[dr.id]?.[s.key]) !== num(dashOriginal[dr.id]?.[s.key]))} w-28`}
-                        value={dash[dr.id]?.[s.key] ?? ''} onChange={(e) => onDash(dr.id, s.key, e.target.value)}
-                      />
-                    </td>
-                  ))}
+                  {SLOTS.map((s) => {
+                    const auto = s.key === 'wholesale' && wsAuto[dr.id] !== undefined
+                    return (
+                      <td key={s.key} className="px-1 py-0.5">
+                        <input
+                          type="number" step="1" inputMode="decimal" placeholder="—" readOnly={auto}
+                          title={auto ? 'Scattered sale × (retail rate − scattered rate)' : undefined}
+                          className={`${cellClass(num(dash[dr.id]?.[s.key]) !== num(dashOriginal[dr.id]?.[s.key]))} w-28 ${auto ? 'bg-sky-50' : ''}`}
+                          value={dash[dr.id]?.[s.key] ?? ''} onChange={(e) => onDash(dr.id, s.key, e.target.value)}
+                        />
+                      </td>
+                    )
+                  })}
                   <td className="text-right font-medium text-slate-700">
                     {num(dash[dr.id]?.amount) ? formatMoney(fbr(dr.id)) : ''}
                   </td>
                 </tr>
+                {g.end && (
+                  <SubtotalRow label={`${g.label} total sale`} cols={cols} trail={5}
+                    value={(k) => g.members.reduce((t, d) => t + sale(d.id, k), 0)}
+                    amount={g.members.reduce((t, d) => t + (dayAmount[d.id] ?? 0), 0)} />
+                )}
               </Fragment>
             )
           })}
@@ -719,11 +800,12 @@ function AdjustmentTable({ data, cols, adj, original, price, dayAmount, dayM, on
   return (
     <div className="space-y-2">
       <p className="text-sm text-slate-600 max-w-4xl">
-        Type each DR&rsquo;s <b>Madam Banam</b> in M (invoiced in BIZOM, stock stays in the godown). Company = Actual + Banam.
+        Type each DR&rsquo;s <b>Madam Banam</b> in M (invoiced in BIZOM, stock stays in the godown); <b>Wasooli</b> (sold
+        without a BIZOM invoice) as a minus. Company = Actual + Banam &minus; Wasooli.
         The Banam amount fills the DR Cash Settlement (Banam FMC / NC); the Closing DSR counts it as that DR&rsquo;s
         sale; the godown sheet shows it as Madam pending. Stock and commission follow the actual sale only.
       </p>
-      <div className="card overflow-auto max-h-[calc(100vh-16rem)]">
+      <div className="card sale-grid overflow-auto max-h-[calc(100vh-16rem)]">
         <table className="data-table">
           <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
             <GroupHeader cols={cols} lead={1} trail={7} />
@@ -746,7 +828,7 @@ function AdjustmentTable({ data, cols, adj, original, price, dayAmount, dayM, on
                 {cols.map((c, ci) => (
                   <td key={c.key} className="px-1 py-1">
                     <input
-                      type="number" step="0.01" min="0" inputMode="decimal"
+                      type="number" step="0.01" inputMode="decimal"
                       className={cellClass(num(adj[dr.id]?.[c.key]) !== num(original[dr.id]?.[c.key]))}
                       value={adj[dr.id]?.[c.key] ?? ''} placeholder="0" data-gcell={`${di}|${ci}`}
                       onFocus={(e) => e.currentTarget.select()}
@@ -802,7 +884,7 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
   const grandAmount = data.drs.reduce(
     (s, dr) => s + cols.reduce((t, c) => t + num(grid[dr.id]?.[bucket]?.[c.key]) * price(dr, bucket, c.key), 0), 0)
   return (
-    <div className="card overflow-auto max-h-[calc(100vh-14rem)]">
+    <div className="card sale-grid overflow-auto max-h-[calc(100vh-14rem)]">
       <table className="data-table">
         <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
           <GroupHeader cols={cols} lead={1} trail={2} />
@@ -812,16 +894,19 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
             <th className="text-right">Total M</th>
             <th className="text-right">Amount Rs</th>
           </tr>
-          <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={2} />
-          <StockOutersRow cols={cols} cells={stock} trail={2} />
         </thead>
         <tbody>
+          <ChannelTotals data={data} cols={cols} colByChannel={colByChannel} trail={2} />
+          <StockOutersRow cols={cols} cells={stock} trail={2} />
           {data.drs.map((dr, di) => {
             const row = grid[dr.id]?.[bucket] ?? {}
+            const g = groupEdge(data.drs, di)
             const rowTotal = cols.reduce((sum, c) => sum + num(row[c.key]), 0)
             const amount = cols.reduce((sum, c) => sum + num(row[c.key]) * price(dr, bucket, c.key), 0)
             return (
-              <tr key={dr.id}>
+              <Fragment key={dr.id}>
+              {g.start && <GroupRow label={`${g.label} salesmen`} span={cols.length + 3} />}
+              <tr>
                 <td className="sticky left-0 z-10 bg-white whitespace-nowrap"><DRCell dr={dr} /></td>
                 {cols.map((c, ci) => {
                   const changed = num(row[c.key]) !== num(original[dr.id]?.[bucket]?.[c.key])
@@ -841,6 +926,12 @@ function BucketTable({ data, cols, bucket, grid, original, price, colByChannel, 
                 <td className="text-right font-medium">{formatNumber(rowTotal.toFixed(2))}</td>
                 <td className="text-right">{formatMoney(amount)}</td>
               </tr>
+              {g.end && (
+                <SubtotalRow label={`${g.label} total`} cols={cols} trail={0}
+                  value={(k) => g.members.reduce((t, d) => t + num(grid[d.id]?.[bucket]?.[k]), 0)}
+                  amount={g.members.reduce((t, d) => t + cols.reduce((s2, c) => s2 + num(grid[d.id]?.[bucket]?.[c.key]) * price(d, bucket, c.key), 0), 0)} />
+              )}
+              </Fragment>
             )
           })}
         </tbody>
@@ -947,8 +1038,8 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved, banam }: {
   // Hamza's own running book (12 Dec 2026): opening = yesterday's DSR closing; + PTC receiving and the
   // godown-sheet lines below; − channel-wise sale from the sale file; closing is then matched with the godown.
   const transfer = (c: string) => v(c, 'DEPOT_IN') + v(c, 'DEPOT_OUT') + v(c, 'other_transfers')
-  const dsrClosing = (c: string) => fig(c, 'OPENING') + fig(c, 'RECEIVED') + transfer(c) + v(c, 'FREE_STOCK')
-    + v(c, 'DND') + v(c, 'MISSING_CBC') - totalSale(c)
+  // Kamran, 23 Dec 2026: D&D and short outers are godown-side, not on Hamza's DSR.
+  const dsrClosing = (c: string) => fig(c, 'OPENING') + fig(c, 'RECEIVED') + transfer(c) + v(c, 'FREE_STOCK') - totalSale(c)
   // The godown keeps Music Edition inside the normal flavour, so compare the two together.
   const isMusic = (c: string) => allCols.some((x) => x.key === c && x.base)
   const difference = (c: string) => (isMusic(c) ? NaN
@@ -969,8 +1060,6 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved, banam }: {
     { label: 'Total sale', get: totalSale, strong: true },
     { label: 'of which Madam adjustment (Banam)', get: (c) => banam[c] ?? 0 },
     { label: 'Free stock', get: (c) => v(c, 'FREE_STOCK') },
-    { label: 'D&D', get: (c) => Math.abs(v(c, 'DND')) },
-    { label: 'Short outer (missing from CBC)', get: (c) => Math.abs(v(c, 'MISSING_CBC')) },
     { label: 'Closing balance', get: dsrClosing, strong: true },
     { label: 'Closing balance in outers', get: (c) => toPacks(c, dsrClosing(c)), strong: true, outers: true },
     ...(showOnHand ? [
@@ -1132,10 +1221,11 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved, banam }: {
         )
       })}
       {bizomOrder.length > 0 && <BizomClosing date={date} order={bizomOrder}
-        closingM={(k) => (hasOnHand ? onHand(k) : dsrClosing(k))} outers={(k) => toPacks(k, hasOnHand ? onHand(k) : dsrClosing(k))} />}
+        closingM={(k) => (hasOnHand ? onHand(k) : dsrClosing(k))} outers={(k) => toPacks(k, hasOnHand ? onHand(k) : dsrClosing(k))}
+        sectionOf={(k) => section[k]} />}
       <p className="text-xs text-slate-500">
         Hamza&rsquo;s running book: opening is yesterday&rsquo;s DSR closing; add PTC receiving, transfers and free stock
-        from the Godown Sheet, less D&amp;D, short outers and the channel-wise sale from the sale file (the same totals as
+        from the Godown Sheet, less the channel-wise sale (Madam adjustment included) from the sale file (the same totals as
         the sale file) to get the closing. The last two rows match it with the godown closing on Akhtar bhai&rsquo;s sheet; a
         difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
         (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). <b>Edit Closing DSR</b> corrects figures for the file given to
@@ -1267,9 +1357,16 @@ function DailyReview({ date, refreshKey, today }: { date: string; refreshKey: st
  * Closing on hand in the order BIZOM asks for it (Hamza, 22 Dec 2026), from this Closing DSR, so it
  * can be read off while doing the BIZOM closing. Outers for cigarettes, blisters for Velo.
  */
-function BizomClosing({ date, order, closingM, outers }: {
+function BizomClosing({ date, order, closingM, outers, sectionOf }: {
   date: string; order: { label: string; key: string | null }[]; closingM: (k: string) => number; outers: (k: string) => number
+  sectionOf: (k: string) => string | undefined
 }) {
+  // Hamza, 23 Dec 2026: FMC and NC totals, to match with the BIZOM report.
+  const keys = order.flatMap((o) => (o.key ? [o.key] : []))
+  const totals = (['FMC', 'NC'] as const).map((sec) => {
+    const ks = keys.filter((k) => sectionOf(k) === sec)
+    return { sec, m: ks.reduce((t, k) => t + closingM(k), 0), outers: ks.reduce((t, k) => t + outers(k), 0) }
+  })
   const fmt = (n: number) => (Math.abs(n) < 0.0005 ? '0' : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
   const missing = order.filter((o) => !o.key).map((o) => o.label)
   return (
@@ -1290,6 +1387,16 @@ function BizomClosing({ date, order, closingM, outers }: {
             </tr>
           ))}
         </tbody>
+        <tfoot>
+          {totals.map((t) => (
+            <tr key={t.sec} className="font-semibold bg-slate-50">
+              <td />
+              <td>Total {t.sec === 'FMC' ? 'FMC (cigarettes)' : 'NC (Velo)'}</td>
+              <td className="text-right">{fmt(t.outers)}</td>
+              <td className="text-right">{t.m.toLocaleString('en-PK', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</td>
+            </tr>
+          ))}
+        </tfoot>
       </table>
       {missing.length > 0 && (
         <p className="text-xs text-slate-500">Not in the Closing DSR yet: {missing.join(', ')}.</p>

@@ -55,6 +55,9 @@ KIND_EFFECT = {
     M.KIND_OTHER: (0, StockLedgerEntry.ADJUSTMENT),
 }
 REASON_KINDS = [M.KIND_TSM, M.KIND_STOLEN, M.KIND_COUNT, M.KIND_OTHER]
+# Kamran, 23 Dec 2026: typed on the sheet and counted in his closing, but no stock ledger entry
+# (the Sale File already moves the stock for those devices). Stored with the sign applied.
+BOOK_KINDS = {M.KIND_RTF: -1, M.KIND_SHOP: -1}
 REF_PREFIX = 'GDN'
 
 
@@ -103,9 +106,9 @@ def dsr_columns(columns):
             sku_id, name = music[c['key']]
             out.append({'key': f'ME{sku_id}', 'label': f"{c['label']} Music", 'section': c['section'],
                         'group': c['group'], 'base': c['key'], 'bizom_name': name})
-        if c['key'] == 'CBPM':
-            # Hamza, 22 Dec 2026: CbPMO LEP separately in the DSR, like Music Edition (merged with
-            # CbPMO in the Sale File since 2 Dec; moved here with Edit Closing DSR).
+        if c['key'] == 'CBPM' and not any(x['key'] == 'CBPMLEP' for x in columns):
+            # Hamza, 22 Dec 2026: CbPMO LEP separately in the DSR (until it has its own SKU and
+            # Sale File column, 23 Dec).
             out.append({'key': 'CBPMLEP', 'label': 'CbPMO LEP', 'section': c['section'], 'group': c['group'],
                         'base': 'CBPM', 'bizom_name': 'Capstan by Pall Mall Q2 LEP 20HL'})
     # Hamza, 22 Dec 2026: the DSR's columns in BIZOM's closing order (each section on its own);
@@ -146,20 +149,12 @@ def _dr_groups():
     return groups
 
 
-def day_sheet(day):
-    from distribution.models import ActualSale, DRIssuance
+def _day_rows(day, sku_col, wh_ids, groups):
+    """One day's lines on Kamran's godown sheet (everything except the opening)."""
+    from distribution.models import ActualSale, DRAdjustment, DRIssuance
 
-    hq, wh_ids = _warehouses()
-    columns, sku_col, col_sku = _columns()
     rows = defaultdict(lambda: defaultdict(lambda: D0))   # row key -> column key -> M
-
     ledger = StockLedgerEntry.objects.filter(warehouse_id__in=wh_ids, sku_id__in=list(sku_col))
-    for r in (ledger.filter(created_at__date__lt=day).values('sku_id').annotate(q=Sum('quantity_change'))):
-        rows['opening'][sku_col[r['sku_id']]] += r['q']
-    for r in (ledger.filter(created_at__date=day, entry_type=StockLedgerEntry.OPENING_BALANCE)
-              .values('sku_id').annotate(q=Sum('quantity_change'))):
-        rows['opening'][sku_col[r['sku_id']]] += r['q']
-
     # System movements on the day not entered on this sheet.
     for r in (ledger.filter(created_at__date=day).exclude(entry_type=StockLedgerEntry.OPENING_BALANCE)
               .exclude(reference__startswith=REF_PREFIX).values('sku_id', 'entry_type')
@@ -180,40 +175,104 @@ def day_sheet(day):
         rows[mv.kind][sku_col[mv.sku_id]] += mv.quantity
 
     # From the sales entry, by device type.
-    groups = _dr_groups()
     by_group_sales = defaultdict(lambda: defaultdict(lambda: D0))
     channel_sales = defaultdict(lambda: defaultdict(lambda: D0))
+    dr_sales = defaultdict(lambda: D0)   # (dr, column) -> M, route DRs only
     # Wholesale (Kamran, 11 Dec 2026): the single mandi device, on its own line.
     for r in (ActualSale.objects.filter(date=day, sku_id__in=list(sku_col))
               .values('dr_id', 'sku_id', 'channel_type').annotate(q=Sum('quantity_m'))):
         col = sku_col[r['sku_id']]
-        by_group_sales[groups.get(r['dr_id'], 'dr')][col] += r['q']
+        group = groups.get(r['dr_id'], 'dr')
+        by_group_sales[group][col] += r['q']
         channel_sales[r['channel_type'] or 'DD'][col] += r['q']
+        if group == 'dr':
+            dr_sales[(r['dr_id'], col)] += r['q']
     # Kamran, 21 Dec 2026: issuance is what he enters DR-wise from the godown (GodownIssue);
     # returns still come from Hamza's Sale File (DRIssuance). Both sides of each are kept
     # so the sheet can show where the godown and the Sale File differ.
+    has_issue = set()
     for iss in DRIssuance.objects.filter(date=day):
         if groups.get(iss.dr_id, 'dr') != 'dr':
             continue
+        has_issue.add((iss.dr_id, iss.column))
         rows['issued_salefile'][iss.column] += iss.issued_m
         rows['returned'][iss.column] += iss.returned_m
+    godown_issue = False
     for iss in GodownIssue.objects.filter(date=day):
         if groups.get(iss.dr_id, 'dr') != 'dr':
             continue
+        godown_issue = True
+        has_issue.add((iss.dr_id, iss.column))
         rows['issued'][iss.column] += iss.issued_m
         rows['returned_godown'][iss.column] += iss.returned_m
     for col in set(rows['issued']) | set(rows['issued_salefile']):
         rows['issue_difference'][col] = rows['issued'][col] - rows['issued_salefile'][col]
     for col in set(rows['returned_godown']) | set(rows['returned']):
         rows['return_difference'][col] = rows['returned_godown'][col] - rows['returned'][col]
-    for col in set(by_group_sales['dr']) | set(rows['issued']) | set(rows['returned']):
-        rows['direct_sales'][col] = by_group_sales['dr'][col] - (rows['issued'][col] - rows['returned'][col])
-    rows['rtf'] = by_group_sales['rtf']
+    if not godown_issue:
+        # Nothing entered on Kamran's DR-wise issuance yet: the Sale File's issuance stands in.
+        rows['issued'] = rows['issued_salefile']
+    # Kamran, 23 Dec 2026: the godown follows his own issuance; only a DR sale with no
+    # issuance at all (typed straight into the Sale File) comes from Hamza.
+    for (dr_id, col), q in dr_sales.items():
+        if (dr_id, col) not in has_issue:
+            rows['direct_sales'][col] += q
     rows['wholesale'] = by_group_sales['wholesale']
-    rows['shop_sale'] = by_group_sales['shop']
+    # Kamran, 23 Dec 2026: RTFs and shop sale are typed on this sheet (RTF / SHOP_SALE lines);
+    # the Sale File figures are kept for reference only.
+    rows['rtf_salefile'] = by_group_sales['rtf']
+    rows['shop_salefile'] = by_group_sales['shop']
+    # Madam adjustment from the Sale File: sold on the company book, kept here as Madam pending.
+    for r in DRAdjustment.objects.filter(date=day).values('column').annotate(q=Sum('banam_m')):
+        rows['madam_banam'][r['column']] += r['q']
+    rows['_channels'] = channel_sales
+    return rows
+
+
+def _day_effect(rows, col):
+    """What the day's lines do to Kamran's closing (before the reasons for a count difference)."""
+    g = lambda key: rows[key][col]  # noqa: E731
+    return (g('po_received') + g('other_transfers') + g('other_adjustments')
+            + sum((g(kind) for kind in KIND_EFFECT if kind not in REASON_KINDS), D0)
+            + sum((g(kind) for kind in BOOK_KINDS), D0)
+            - g('issued') + g('returned') - g('direct_sales') - g('wholesale') - g('madam_banam'))
+
+
+def _godown_base(day):
+    """Latest day before ``day`` with Hamza's closing on hand: Kamran's sheet restarts from it."""
+    return DSROnHand.objects.filter(date__lt=day).order_by('-date').values_list('date', flat=True).first()
+
+
+def day_sheet(day):
+    hq, wh_ids = _warehouses()
+    columns, sku_col, col_sku = _columns()
+    groups = _dr_groups()
+    rows = _day_rows(day, sku_col, wh_ids, groups)
+    channel_sales = rows.pop('_channels')
+
+    base = _godown_base(day)
+    if base:
+        # Kamran, 23 Dec 2026: the morning opening is Hamza's closing on hand; his own lines run
+        # from there, so the sheet no longer depends on the stock ledger (the Sale File).
+        for oh in DSROnHand.objects.filter(date=base):
+            rows['opening'][oh.column] += oh.quantity_m
+        d = base + datetime.timedelta(days=1)
+        while d < day:
+            earlier = _day_rows(d, sku_col, wh_ids, groups)
+            for c in columns:
+                rows['opening'][c['key']] += (_day_effect(earlier, c['key'])
+                                              + sum((earlier[k][c['key']] for k in REASON_KINDS), D0))
+            d += datetime.timedelta(days=1)
+    else:
+        ledger = StockLedgerEntry.objects.filter(warehouse_id__in=wh_ids, sku_id__in=list(sku_col))
+        for r in (ledger.filter(created_at__date__lt=day).values('sku_id').annotate(q=Sum('quantity_change'))):
+            rows['opening'][sku_col[r['sku_id']]] += r['q']
+        for r in (ledger.filter(created_at__date=day, entry_type=StockLedgerEntry.OPENING_BALANCE)
+                  .values('sku_id').annotate(q=Sum('quantity_change'))):
+            rows['opening'][sku_col[r['sku_id']]] += r['q']
 
     _mandi_pending(day, sku_col, rows)
-    _madam_pending(day, rows)
+    _madam_pending(day, sku_col, rows)
     _dsr_opening(day, sku_col, wh_ids, rows)
 
     dsr_cols = dsr_columns(columns)
@@ -227,18 +286,17 @@ def day_sheet(day):
         k = c['key']
         g = lambda key: rows[key][k]  # noqa: E731
         reasons = sum((g(kind) for kind in REASON_KINDS), D0)
-        # Ledger-based: everything that moved today except the reasons for the difference.
-        system_closing = (g('opening') + g('po_received') + g('other_transfers') + g('ledger_sales')
-                          + g('other_adjustments')
-                          + sum((g(kind) for kind in KIND_EFFECT if kind not in REASON_KINDS), D0))
+        # Kamran's running book: opening + the day's lines, before the reasons for a count difference.
+        system_closing = g('opening') + _day_effect(rows, k)
         cell = {key: str(rows[key][k]) for key in (
             'opening', 'po_received', 'other_transfers', 'other_adjustments', 'issued', 'returned',
-            'direct_sales', 'rtf', 'shop_sale', 'wholesale', 'mandi_pending', 'mandi_ref_day', 'dsr_opening',
-            'madam_banam', 'madam_pending',
+            'direct_sales', 'rtf_salefile', 'shop_salefile', 'wholesale', 'mandi_pending', 'mandi_ref_day',
+            'dsr_opening', 'madam_banam', 'madam_pending', *BOOK_KINDS,
             'issued_salefile', 'returned_godown', 'issue_difference', 'return_difference',
             *KIND_EFFECT, *M.MEMO_KINDS)}
         cell['system_closing'] = str(system_closing)
         cell['closing'] = str(system_closing + reasons)
+        cell['expected_physical'] = str(system_closing + reasons + g('madam_pending'))
         if k in counts:
             diff = counts[k] - system_closing
             cell.update({'count': str(counts[k]), 'difference': str(diff), 'unexplained': str(diff - reasons)})
@@ -262,7 +320,7 @@ def day_sheet(day):
         'cells': out,
         'dsr_columns': dsr_cols,
         'bizom_closing_order': bizom_closing_order({c['key'] for c in dsr_cols}),
-        'kinds': [{'key': k, 'label': lbl, 'sign': KIND_EFFECT.get(k, (0,))[0], 'reason': k in REASON_KINDS,
+        'kinds': [{'key': k, 'label': lbl, 'sign': BOOK_KINDS.get(k) or KIND_EFFECT.get(k, (0,))[0], 'reason': k in REASON_KINDS,
                    'memo': k in M.MEMO_KINDS} for k, lbl in M.KIND_CHOICES],
         'has_godown_issue': GodownIssue.objects.filter(date=day).exists(),
         'has_on_hand': bool(on_hand),
@@ -298,7 +356,9 @@ def bizom_closing_order(keys):
     out = []
     for label, ref in BIZOM_CLOSING_ORDER:
         key = ref
-        if ref and ref.startswith('ME:'):
+        if ref and ref.startswith('ME:') and f'{ref[3:]}-ME' in ids:
+            key = f"V{ids[ref[3:] + '-ME']}"   # Music Edition with its own SKU (23 Dec 2026)
+        elif ref and ref.startswith('ME:'):
             key = f"ME{ids.get(ref[3:])}"
         elif ref and ref.startswith('VELO-'):
             key = f"V{ids.get(ref)}"
@@ -308,7 +368,8 @@ def bizom_closing_order(keys):
 
 # Godown-sheet lines that count on the Closing DSR besides sales: receipts, free stock,
 # transfers, D&D and missing outers. Swap and the count-difference reasons are godown-side.
-DSR_KINDS = [M.KIND_PTC, M.KIND_FREE, M.KIND_DEPOT_IN, M.KIND_DEPOT_OUT, M.KIND_DND, M.KIND_MISSING_CBC]
+# Kamran, 23 Dec 2026: D&D and missing outers are godown-side and not shown to Hamza.
+DSR_KINDS = [M.KIND_PTC, M.KIND_FREE, M.KIND_DEPOT_IN, M.KIND_DEPOT_OUT]
 
 
 def _dsr_opening(day, sku_col, wh_ids, rows):
@@ -358,16 +419,19 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
         out[r['column']] += _dsr_sign(r['row']) * r['q']
 
 
-def _madam_pending(day, rows):
+def _madam_pending(day, sku_col, rows):
     """
-    Madam adjusted stock (Hamza, 23 Dec 2026): Banam entered on the Sale File is sold
-    on the company book but stays in the godown, so Akhtar shows it as (-) pending and
-    his closing less it matches Hamza's. A memo, like mandi pending: no stock change.
+    Madam adjusted stock (Hamza / Kamran, 23 Dec 2026): Banam entered on the Sale File is sold
+    on the company book but stays in the godown (Wasooli, entered as a minus, the other way),
+    so Kamran shows it as pending and his closing matches Hamza's. The balance is his pending
+    as typed here (MADAM_PENDING, e.g. the 22 Dec figures) plus every adjustment up to the day.
+    A memo, like mandi pending: no stock change.
     """
     from distribution.models import DRAdjustment
 
-    for r in DRAdjustment.objects.filter(date=day).values('column').annotate(q=Sum('banam_m')):
-        rows['madam_banam'][r['column']] += r['q']
+    for r in (M.objects.filter(date__lte=day, kind=M.KIND_MADAM_PENDING, sku_id__in=list(sku_col))
+              .values('sku_id').annotate(q=Sum('quantity'))):
+        rows['madam_pending'][sku_col[r['sku_id']]] += r['q']
     for r in DRAdjustment.objects.filter(date__lte=day).values('column').annotate(q=Sum('banam_m')):
         rows['madam_pending'][r['column']] += r['q']
 
@@ -452,6 +516,15 @@ def save_day(day, values, counts, user, notes=None):
                 if qty:
                     M.objects.update_or_create(date=day, warehouse=hq, sku=sku, kind=kind,
                                                defaults={'quantity': qty, 'updated_by': user})
+                    changed += 1
+                else:
+                    changed += M.objects.filter(date=day, warehouse=hq, sku=sku, kind=kind).delete()[0]
+                continue
+            if kind in BOOK_KINDS:
+                target = _q3(raw or 0) * BOOK_KINDS[kind]
+                if target:
+                    M.objects.update_or_create(date=day, warehouse=hq, sku=sku, kind=kind,
+                                               defaults={'quantity': target, 'updated_by': user})
                     changed += 1
                 else:
                     changed += M.objects.filter(date=day, warehouse=hq, sku=sku, kind=kind).delete()[0]
@@ -547,6 +620,9 @@ def resolve_dsr_column(ref):
 
     if ref.startswith('ME:') or ref.startswith('VELO-'):
         code = ref[3:] if ref.startswith('ME:') else ref
+        own = SKU.objects.filter(code=f'{code}-ME').values_list('id', flat=True).first() if ref.startswith('ME:') else None
+        if own:
+            return f'V{own}'
         sku_id = SKU.objects.filter(code=code).values_list('id', flat=True).first()
         return (f'ME{sku_id}' if ref.startswith('ME:') else f'V{sku_id}') if sku_id else None
     return ref

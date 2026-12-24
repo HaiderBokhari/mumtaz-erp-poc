@@ -25,20 +25,25 @@ type Line =
 
 // Kamran's godown sheet, top to bottom (team requests 3 and 11 Dec 2026).
 const LINES: Line[] = [
+  // Kamran, 23 Dec 2026: the morning opening is Hamza's closing on hand; the sheet runs on its own from there.
+  { type: 'auto', key: 'opening', label: "Opening (Hamza's closing on hand)" },
   { type: 'input', kind: 'PTC_RECEIVED', label: 'Received from PTC', sign: '+' },
   { type: 'auto', key: 'po_received', label: 'Received on purchase orders', sign: '+', hideIfZero: true },
   { type: 'input', kind: 'FREE_STOCK', label: 'Free / scheme stock', sign: '+' },
   { type: 'input', kind: 'DEPOT_IN', label: 'Depot transfer in', sign: '+' },
   { type: 'input', kind: 'DEPOT_OUT', label: 'Depot transfer out', sign: '−' },
   { type: 'auto', key: 'other_transfers', label: 'Other transfers', sign: '±', hideIfZero: true },
-  // Kamran, 21 Dec 2026: issuance is his own DR-wise entry; returns stay from Hamza's sheet.
+  // Kamran, 21 and 23 Dec 2026: issuance is his own DR-wise entry; returns stay from Hamza's sheet.
   { type: 'auto', key: 'issued', label: 'Issued to DRs (your DR-wise issuance)', sign: '−' },
   { type: 'auto', key: 'returned', label: "Returned by DRs (Hamza's sheet)", sign: '+' },
   { type: 'auto', key: 'wholesale', label: 'Wholesale (mandi device)', sign: '−' },
-  // Sale File DR sale less (issued − returned): sales entered without issuance, or a gap between the two issuances.
-  { type: 'auto', key: 'direct_sales', label: 'Sale File sale not covered by issued − returned', sign: '±', effect: -1, hideIfZero: true },
-  { type: 'auto', key: 'rtf', label: "RTF's", sign: '−' },
-  { type: 'auto', key: 'shop_sale', label: 'Shop sale', sign: '−' },
+  // A DR sale typed straight into the Sale File with no issuance at all.
+  { type: 'auto', key: 'direct_sales', label: 'Sale File sale with no issuance', sign: '−', hideIfZero: true },
+  // Kamran, 23 Dec 2026: typed here, not linked to Hamza's Sale File.
+  { type: 'input', kind: 'RTF', label: "RTF's", sign: '−' },
+  { type: 'input', kind: 'SHOP_SALE', label: 'Shop sale', sign: '−' },
+  // Hamza, 23 Dec 2026: Banam is sold on the company book but stays here, so it moves to Madam pending (Wasooli the other way).
+  { type: 'auto', key: 'madam_banam', label: 'Madam adjustment to pending (Sale File)', sign: '±', effect: -1, hideIfZero: true },
   { type: 'input', kind: 'DND', label: 'D&D', sign: '−' },
   { type: 'input', kind: 'MISSING_CBC', label: 'Missing stock from CBC', sign: '−' },
   { type: 'input', kind: 'SWAP', label: 'Swap', sign: '±' },
@@ -58,22 +63,32 @@ const LINES: Line[] = [
   { type: 'input', kind: 'MANDI_PENDING', label: 'Pending today (type after confirming)', sign: '±' },
   { type: 'auto', key: 'mandi_pending', label: 'Pending balance', sign: '±' },
   { type: 'auto', key: 'mandi_ref_day', label: 'For reference: mandi sold − BIZOM today', sign: '±', hideIfZero: true },
-  // Hamza, 23 Dec 2026: Banam from the Sale File is sold on the company book but stays here; closing less it = Hamza's.
-  { type: 'heading', label: 'Madam adjusted stock (not in closing)' },
-  { type: 'auto', key: 'madam_banam', label: 'Banam today (from the Sale File)', sign: '−' },
-  { type: 'auto', key: 'madam_pending', label: 'Madam pending balance', sign: '−' },
+  // Hamza / Kamran, 23 Dec 2026: the adjusted stock in the godown, kept outside the closing so it matches Hamza's.
+  { type: 'heading', label: 'Madam pending (not in closing)' },
+  { type: 'input', kind: 'MADAM_PENDING', label: 'Pending typed today (+ / −)', sign: '±' },
+  { type: 'auto', key: 'madam_pending', label: 'Madam pending balance', sign: '±' },
+  { type: 'total', key: 'expected_physical', label: 'Closing + Madam pending (physical stock)' },
   { type: 'heading', label: "Your issuance / return vs Hamza's Sale File" },
   { type: 'auto', key: 'issued_salefile', label: 'Issued in the Sale File', checks: true },
   { type: 'auto', key: 'issue_difference', label: 'Issued: yours − Sale File', sign: '±', checks: true },
   { type: 'auto', key: 'returned_godown', label: 'Returned on your return sheet', checks: true },
   { type: 'auto', key: 'return_difference', label: 'Returned: yours − Sale File', sign: '±', checks: true },
+  { type: 'auto', key: 'rtf_salefile', label: "RTF's in the Sale File (for reference)", hideIfZero: true },
+  { type: 'auto', key: 'shop_salefile', label: 'Shop sale in the Sale File (for reference)', hideIfZero: true },
 ]
 const INPUT_KINDS = LINES.flatMap((l) => (l.type === 'input' ? [l.kind] : []))
 const NOTE_KINDS: Record<string, string> = {
   DEPOT_IN: 'From which depot?', DEPOT_OUT: 'To which depot?', OTHER: 'Reason', SWAP: 'Swapped with',
 }
 
-const num = (v: string | undefined) => Number(v || 0)
+/** A box may hold a sum (Kamran, 23 Dec 2026): "10+5-2" counts as 13. */
+function calc(v: string | undefined): number {
+  const t = (v ?? '').replace(/\s/g, '')
+  if (!t) return 0
+  if (!/^[-+]?[0-9.]+([-+][0-9.]+)*$/.test(t)) return Number(t)
+  return (t.match(/[-+]?[0-9.]+/g) ?? []).reduce((s, x) => s + Number(x), 0)
+}
+const num = (v: string | undefined) => calc(v)
 const show = (v: number) => (Math.abs(v) < 0.0005 ? '' : v.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
 const today = () => new Date().toISOString().slice(0, 10)
 
@@ -125,7 +140,11 @@ export default function GodownSheetPage() {
     const countChanges = Object.fromEntries(Object.keys({ ...counts, ...original })
       .filter((k) => (counts[k] ?? '') !== (original[k] ?? '')).map((k) => [k, counts[k] ?? '']))
     try {
-      const res = await api.post<SheetResponse>('godown-sheet/', { date, values: edits, counts: countChanges, notes })
+      const values = Object.fromEntries(Object.entries(edits).map(([c, kinds]) => [c,
+        Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, String(calc(v))]))]))
+      const res = await api.post<SheetResponse>('godown-sheet/', {
+        date, values, counts: Object.fromEntries(Object.entries(countChanges).map(([k, v]) => [k, v === '' ? '' : String(calc(v))])), notes,
+      })
       load(res.data)
       setMessage(`Saved: ${res.data.saved?.rows_changed ?? 0} line(s) posted to stock and accounts.`)
     } catch (err: any) {
@@ -161,6 +180,9 @@ export default function GodownSheetPage() {
   }
   const lineValue = (line: Line, col: string): number => {
     const c = data.cells[col] ?? {}
+    if (line.type === 'auto' && line.key === 'madam_pending') {
+      return num(c.madam_pending) - num(c.MADAM_PENDING) + kindValue(col, 'MADAM_PENDING', '±')
+    }
     if (line.type === 'auto' && line.key === 'mandi_pending') {
       // The balance includes what is typed for today but not saved yet.
       return num(c.mandi_pending) - num(c.MANDI_PENDING) + kindValue(col, 'MANDI_PENDING', '±')
@@ -169,6 +191,9 @@ export default function GodownSheetPage() {
     if (line.type === 'input') return kindValue(col, line.kind, line.sign)
     if (line.type === 'total') {
       const l = live(col)
+      if (line.key === 'expected_physical') {
+        return l.closing + num(c.madam_pending) - num(c.MADAM_PENDING) + kindValue(col, 'MADAM_PENDING', '±')
+      }
       return line.key === 'system_closing' ? l.system : line.key === 'difference' ? l.difference
         : line.key === 'unexplained' ? l.unexplained : l.closing
     }
@@ -201,7 +226,7 @@ export default function GodownSheetPage() {
     else groups.push({ label: c.group, span: 1 })
   }
   const cellCls = (changed: boolean) =>
-    `w-20 rounded border px-2 py-1 text-right text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 ${changed ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`
+    `w-24 rounded border px-2 py-1 text-right text-base focus:outline-none focus:ring-2 focus:ring-brand-500 ${changed ? 'border-amber-400 bg-amber-50' : 'border-slate-200'}`
 
   return (
     <div className="space-y-4">
@@ -209,11 +234,10 @@ export default function GodownSheetPage() {
         <div>
           <h1 className="text-xl font-semibold">Godown Sheet</h1>
           <p className="text-sm text-slate-500 max-w-3xl">
-            {data.warehouse}, one day at a time, in M. Issuance is what you enter DR-wise (tab &ldquo;DR-wise issuance &amp;
-            return&rdquo;); returns, RTF&rsquo;s and shop sale come from the Daily Sales Entry. Type PTC receipts, free stock,
-            depot transfers, D&amp;D, missing stock and swap here, then the physical count. If the count differs, put the
-            reason (TSM, stolen, correction, other) until &ldquo;Still unexplained&rdquo; is zero. Saving updates stock and the
-            accounts.
+            {data.warehouse}, one day at a time, in M. Opening is Hamza&rsquo;s closing on hand; issuance is what you enter
+            DR-wise (tab &ldquo;DR-wise issuance &amp; return&rdquo;); returns come from Hamza&rsquo;s Sale File. Type PTC receipts,
+            free stock, depot transfers, RTF&rsquo;s, shop sale, D&amp;D, missing stock and swap here, then the physical count.
+            Boxes take a sum, e.g. 10+5-2. Madam pending is kept below the closing, so your closing matches Hamza&rsquo;s.
           </p>
         </div>
         <div className="flex items-center gap-2 no-print">
@@ -264,7 +288,7 @@ export default function GodownSheetPage() {
       </div>
 
       <div className="card overflow-auto max-h-[calc(100vh-16rem)]">
-        <table className="data-table text-sm">
+        <table className="data-table text-base [&_td]:border [&_td]:border-slate-200 [&_th]:border [&_th]:border-slate-200">
           <thead className="sticky top-0 z-20 bg-white shadow-[0_1px_0_0_rgb(226,232,240)]">
             <tr>
               <th className="sticky left-0 z-30 bg-white" />
@@ -282,8 +306,8 @@ export default function GodownSheetPage() {
               if (line.type === 'heading') {
                 return (
                   <tr key={i} className="bg-slate-50">
-                    <td className="sticky left-0 z-10 bg-slate-50 text-xs font-semibold uppercase text-slate-500" colSpan={1}>{line.label}</td>
-                    <td colSpan={cols.length + 1} />
+                    <td className="sticky left-0 z-10 bg-slate-100 font-bold text-slate-800" colSpan={1}>{line.label}</td>
+                    <td colSpan={cols.length + 1} className="bg-slate-100" />
                   </tr>
                 )
               }
@@ -293,7 +317,7 @@ export default function GodownSheetPage() {
               const diffTone = (v: number) => (line.type === 'total' && line.tone === 'diff' && Math.abs(v) >= 0.0005
                 ? (v < 0 ? 'text-red-600' : 'text-amber-700') : '')
               return (
-                <tr key={i} className={strong ? 'bg-slate-50 font-semibold' : ''}>
+                <tr key={i} className={strong ? 'bg-slate-50 font-bold' : ''}>
                   <td className={`sticky left-0 z-10 whitespace-nowrap ${strong ? 'bg-slate-50' : 'bg-white'}`}>
                     {'sign' in line && line.sign && <span className="inline-block w-4 text-slate-400">{line.sign}</span>}
                     {line.label}
@@ -304,7 +328,7 @@ export default function GodownSheetPage() {
                       const value = edits[c.key]?.[line.kind] ?? stored
                       return (
                         <td key={c.key} className="px-1 py-0.5">
-                          <input type="number" step="0.01" inputMode="decimal" placeholder="0"
+                          <input type="text" inputMode="decimal" placeholder="0" title="You can type a sum, e.g. 10+5-2"
                             className={cellCls(edits[c.key]?.[line.kind] !== undefined && edits[c.key][line.kind] !== stored)}
                             value={value} data-g={`${li}|${ci}`} onFocus={(e) => e.currentTarget.select()}
                             onKeyDown={(e) => move(e, li, ci)}
@@ -315,7 +339,7 @@ export default function GodownSheetPage() {
                     if (line.type === 'count') {
                       return (
                         <td key={c.key} className="px-1 py-0.5">
-                          <input type="number" step="0.01" inputMode="decimal" placeholder="—"
+                          <input type="text" inputMode="decimal" placeholder="—" title="You can type a sum, e.g. 10+5-2"
                             className={cellCls((counts[c.key] ?? '') !== (original[c.key] ?? ''))}
                             value={counts[c.key] ?? ''} data-g={`${li}|${ci}`} onFocus={(e) => e.currentTarget.select()}
                             onKeyDown={(e) => move(e, li, ci)}
@@ -337,10 +361,10 @@ export default function GodownSheetPage() {
         </table>
       </div>
       <p className="text-xs text-slate-500">
-        The opening stock is on Hamza&rsquo;s Closing DSR; closing here includes it. Wholesale is the mandi device&rsquo;s sales.
-        RTF&rsquo;s and shop sale are what was entered for the RTF and shop-sale devices
-        in Daily Sales Entry. If your issuance and Hamza&rsquo;s Sale File differ, &ldquo;Sale File sale not covered&rdquo; and the
-        check lines at the bottom show it; stock follows the Sale File. Mandi pending is the wholesale stock adjusted that day, typed after
+        The opening is Hamza&rsquo;s latest closing on hand, then this sheet runs on its own lines day by day. Wholesale is the
+        mandi device&rsquo;s sales. Madam adjustment (Banam less Wasooli) from the Sale File moves from the closing to Madam
+        pending; type the pending you hold yourself (+ or −) on its line. Closing + Madam pending is the physical stock.
+        If your issuance and Hamza&rsquo;s Sale File differ, the check lines at the bottom show it. Mandi pending is the wholesale stock adjusted that day, typed after
         confirming (+ or −); the balance adds up every day&rsquo;s entry and it does not change the stock. Received from PTC is booked as payable to
         PTC; depot transfers as payable to / receivable from that depot; D&amp;D, missing stock, swap and the reasons as stock
         adjustments, all at cost. Arrow keys move between cells.

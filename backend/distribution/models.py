@@ -447,7 +447,8 @@ class DRAdjustment(models.Model):
     date = models.DateField(db_index=True)
     dr = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='adjustments')
     column = models.CharField(max_length=10, help_text='Sheet column key, see actual_entry.SHEET_COLUMNS.')
-    banam_m = models.DecimalField(max_digits=12, decimal_places=3, default=0)
+    banam_m = models.DecimalField(max_digits=12, decimal_places=3, default=0,
+                                  help_text='Banam +, Wasooli - (sold without a BIZOM invoice)')
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name='+')
     updated_at = models.DateTimeField(auto_now=True)

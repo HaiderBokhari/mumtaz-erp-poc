@@ -322,6 +322,41 @@ function DailySheet({ date, setDate }: { date: string; setDate: (d: string) => v
                 ))}
               </tfoot>
             </table>
+            {/* Hamza, 23 Dec 2026: at the end, each wholesaler's total brand-wise. */}
+            <h3 className="px-3 pt-4 font-medium">{sec.title}: total by wholesaler, brand-wise (actual sale M)</h3>
+            <table className="data-table text-sm">
+              <thead>
+                <tr>
+                  <th>Wholesaler</th>
+                  {cols.map((c) => <th key={c.key} className="text-right">{c.label}</th>)}
+                  <th className="text-right">Total M</th>
+                  <th className="text-right">Amount Rs</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.filter((r) => r.outlet || cols.some((c) => num(grid[r.ref]?.[c.key]?.actual))).map((r) => {
+                  const m = (k: string) => num(grid[r.ref]?.[k]?.actual)
+                  const total = cols.reduce((t, c) => t + m(c.key), 0)
+                  const amount = cols.reduce((t, c) => t + m(c.key) * rate(c.key), 0)
+                  return (
+                    <tr key={r.ref}>
+                      <td className="whitespace-nowrap font-medium">{r.outlet?.name ?? (spareNames[r.spare ?? 0] || 'New wholesaler')}</td>
+                      {cols.map((c) => <td key={c.key} className="text-right">{fmtM(m(c.key))}</td>)}
+                      <td className="text-right font-semibold">{fmtM(total)}</td>
+                      <td className="text-right">{fmtRs(amount)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-50 font-semibold">
+                  <td>Total</td>
+                  {cols.map((c) => <td key={c.key} className="text-right">{fmtM(tot.actual[c.key] ?? 0)}</td>)}
+                  <td className="text-right">{fmtM(sum(tot.actual))}</td>
+                  <td className="text-right">{fmtRs(sum(tot.amount))}</td>
+                </tr>
+              </tfoot>
+            </table>
           </div>
         )
       })}

@@ -44,6 +44,17 @@ body {
     @apply whitespace-nowrap;
   }
 
+  /* Hamza, 24 Dec 2026: the Sale File a little bigger, and only the brand header frozen. */
+  .sale-grid table.data-table {
+    @apply text-base;
+  }
+  .sale-grid table.data-table th {
+    @apply text-sm;
+  }
+  .sale-grid .sticky.left-0 {
+    position: static;
+  }
+
   .badge {
     @apply inline-block rounded-full px-2 py-0.5 text-xs font-medium;
   }

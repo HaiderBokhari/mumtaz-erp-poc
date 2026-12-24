@@ -43,7 +43,9 @@ SHEET_COLUMNS = [
     {'key': 'CF', 'label': 'Capstan Filter', 'skus': ['Capstan Filter 20HL']},
     {'key': 'VELO', 'label': 'Velo', 'match': 'velo_other', 'default': 'VELO Polar Mint 10MG'},
     {'key': 'GF', 'label': 'Gold Flake', 'skus': ['Gold Flake by Rothmans 20HL']},
-    {'key': 'CBPM', 'label': 'CbPMO', 'skus': ['Capstan by Pall Mall 20HL', 'Capstan by Pall Mall Q2 LEP 20HL']},
+    {'key': 'CBPM', 'label': 'CbPMO', 'skus': ['Capstan by Pall Mall 20HL']},
+    # Hamza, 23 Dec 2026: CbPMO LEP in its own column (was merged with CbPMO since 2 Dec).
+    {'key': 'CBPMLEP', 'label': 'CbPMO LEP', 'skus': ['Capstan by Pall Mall Q2 LEP 20HL']},
     {'key': 'CI', 'label': 'CI (+ Select)', 'skus': ['Capstan International 20HL', 'Capstan Select 20HL']},
     {'key': 'EMB', 'label': 'Embassy', 'skus': ['Embassy Filter 20HL']},
     # Hamza, 22 Dec 2026: Lucky Strike Berry and Mint (rates and commission given that day).
@@ -95,7 +97,7 @@ def entry_columns():
     for c in SHEET_COLUMNS:
         if 'skus' not in c:
             continue
-        if c['key'] in ('LSB', 'LSM') and not known.intersection(c['skus']):
+        if c['key'] in ('LSB', 'LSM', 'CBPMLEP') and not known.intersection(c['skus']):
             continue   # until the SKU is loaded (client updates)
         if c['key'] == 'CI':
             # Capstan Select has its own, lower rate: its own column (team, 24 Nov 2026).
@@ -105,10 +107,12 @@ def entry_columns():
                             'section': 'FMC', 'group': 'Cigarettes (FMC)'})
             continue
         columns.append({**c, 'section': 'FMC', 'group': 'Cigarettes (FMC)'})
+    # Music Edition right after its flavour (Hamza, 23 Dec 2026).
+    flavour = lambda s: re.sub(r'\s*ME$', '', _velo_label(s.bizom_name or s.name)).lower()  # noqa: E731
     velo = sorted(
         SKU.objects.filter(category=SKU.CATEGORY_NC),
         key=lambda s: (_velo_mg(s.bizom_name or s.name), 'nano' not in (s.bizom_name or s.name).lower(),
-                       'music' in (s.bizom_name or s.name).lower(), _velo_label(s.bizom_name or s.name)),
+                       flavour(s), 'music' in (s.bizom_name or s.name).lower()),
     )
     for sku in velo:
         name = sku.bizom_name or sku.name
@@ -338,9 +342,7 @@ def save_adjustments(day, values, user):
         for key, raw in cols.items():
             if key not in known:
                 raise ValueError(f'unknown column {key}')
-            qty = q3(raw or 0)
-            if qty < 0:
-                raise ValueError(f'{dr.first_name or dr.username}: adjustment cannot be negative')
+            qty = q3(raw or 0)   # Banam +, Wasooli - (Kamran's pending file, 23 Dec 2026)
             if qty == 0:
                 DRAdjustment.objects.filter(date=day, dr=dr, column=key).delete()
             else:
@@ -350,9 +352,9 @@ def save_adjustments(day, values, user):
 
 def adjustment_values(day, dr_id=None):
     """
-    {dr_id: {'fmc': Rs, 'nc': Rs, 'm': M}}: each DR's Banam for the day at the
-    BIZOM price for their retail channel (as invoiced), split cigarettes / Velo
-    like the cash slip.
+    {dr_id: {'fmc': Rs, 'nc': Rs, 'wasooli': Rs, 'm': M}}: each DR's Banam for the day
+    at the BIZOM price for their retail channel (as invoiced), split cigarettes / Velo
+    like the cash slip; minus entries are Wasooli.
     """
     columns = {c['key']: c for c in entry_columns()}
     prices = _price_lists(day, list(columns.values()))
@@ -366,8 +368,11 @@ def adjustment_values(day, dr_id=None):
             continue
         ch = channels.price_channel_type(channels.sale_channel(channels.dr_channel(row.dr), ActualSale.BUCKET_RETAIL))
         price = Decimal(prices.get(ch, prices.get(Channel.TYPE_DD, {})).get(row.column) or 0)
-        acc = out.setdefault(row.dr_id, {'fmc': D0, 'nc': D0, 'm': D0})
-        acc['fmc' if col['section'] == 'FMC' else 'nc'] += row.banam_m * price
+        acc = out.setdefault(row.dr_id, {'fmc': D0, 'nc': D0, 'wasooli': D0, 'm': D0})
+        if row.banam_m < 0:
+            acc['wasooli'] -= row.banam_m * price
+        else:
+            acc['fmc' if col['section'] == 'FMC' else 'nc'] += row.banam_m * price
         acc['m'] += row.banam_m
     return {k: {f: q2(v) if f != 'm' else v for f, v in acc.items()} for k, acc in out.items()}
 

@@ -140,7 +140,8 @@ class DRSettlementViewSet(viewsets.ModelViewSet):
         except ValueError:
             return Response({'detail': 'dr and date (YYYY-MM-DD) are required'}, status=400)
         v = adjustment_values(day, dr_id).get(dr_id, {})
-        return Response({'fmc': str(v.get('fmc', 0)), 'nc': str(v.get('nc', 0)), 'm': str(v.get('m', 0))})
+        return Response({'fmc': str(v.get('fmc', 0)), 'nc': str(v.get('nc', 0)), 'wasooli': str(v.get('wasooli', 0)),
+                         'm': str(v.get('m', 0))})
 
     @action(detail=True, methods=['post'])
     def post_to_ledger(self, request, pk=None):
