@@ -157,7 +157,10 @@ def _day_rows(day, sku_col, wh_ids, groups):
     ledger = StockLedgerEntry.objects.filter(warehouse_id__in=wh_ids, sku_id__in=list(sku_col))
     # System movements on the day not entered on this sheet.
     for r in (ledger.filter(created_at__date=day).exclude(entry_type=StockLedgerEntry.OPENING_BALANCE)
-              .exclude(reference__startswith=REF_PREFIX).values('sku_id', 'entry_type')
+              .exclude(reference__startswith=REF_PREFIX)
+              # The 23 Dec stock cut-over (team request) brought the system to Hamza's on hand,
+              # which this sheet already starts from: not a movement on Kamran's sheet.
+              .exclude(reference__startswith='RESET-').values('sku_id', 'entry_type')
               .annotate(q=Sum('quantity_change'))):
         col = sku_col[r['sku_id']]
         t = r['entry_type']
