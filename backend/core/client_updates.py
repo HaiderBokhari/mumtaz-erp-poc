@@ -493,11 +493,19 @@ class UpdateApplier:
 
     def _godown_memo(self):
         """Memo lines on Kamran's godown sheet ({date, kind, values: {column: M}}), e.g. his Madam pending."""
+        from catalog.models import SKU
         from warehouses.godown import save_day
 
+        # Velo columns are keyed by SKU id (V<id>), which differs between databases: the file
+        # names them by SKU code (e.g. VELO-PM10M).
+        velo = {f'{code}': f'V{pk}' for code, pk in SKU.objects.filter(code__startswith='VELO-').values_list('code', 'id')}
         for spec in self.u.get('godown_memo', []):
             day = datetime.date.fromisoformat(spec['date'])
-            save_day(day, {col: {spec['kind']: str(q)} for col, q in spec['values'].items()}, {}, self.owner)
+            missing = [c for c in spec['values'] if c.startswith('VELO-') and c not in velo]
+            if missing:
+                self.log(f"Godown {spec['kind'].lower()} {day}: unknown Velo SKU(s) {', '.join(missing)}, skipped")
+            values = {velo.get(c, c): q for c, q in spec['values'].items() if c not in missing}
+            save_day(day, {col: {spec['kind']: str(q)} for col, q in values.items()}, {}, self.owner)
             total = sum(Decimal(str(q)) for q in spec['values'].values())
             self.log(f"Godown {spec['kind'].lower().replace('_', ' ')} {day}: {len(spec['values'])} figures, {total:,.2f} M")
 
