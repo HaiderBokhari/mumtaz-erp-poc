@@ -385,7 +385,7 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
     into the system, plus every earlier day's receipts / free stock / transfers /
     D&D / missing, less every earlier day's sale-file sales.
     """
-    from distribution.models import ActualSale, DRAdjustment
+    from distribution.models import ActualSale
 
     out = rows['dsr_opening']
     skus = list(sku_col)
@@ -413,10 +413,8 @@ def _dsr_opening(day, sku_col, wh_ids, rows):
     for r in (ActualSale.objects.filter(date__lt=day, sku_id__in=skus, **after)
               .values('sku_id').annotate(q=Sum('quantity_m'))):
         out[sku_col[r['sku_id']]] -= r['q']
-    # Madam Banam (Hamza, 23 Dec 2026): invoiced in BIZOM, so it is a sale on the company book.
-    for r in (DRAdjustment.objects.filter(date__lt=day, **after)
-              .values('column').annotate(q=Sum('banam_m'))):
-        out[r['column']] -= r['q']
+    # Hamza, 24 Dec 2026: the Madam adjustment is already inside his salesmen's sale, so it is
+    # not taken off the Closing DSR again (it was, 23-24 Dec).
     # Hamza's corrections on earlier days' Closing DSR (DSR only, 17 Dec 2026).
     for r in (DSRCorrection.objects.filter(date__lt=day, **after)
               .values('column', 'row').annotate(q=Sum('quantity_m'))):

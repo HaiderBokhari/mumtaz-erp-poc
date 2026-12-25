@@ -125,8 +125,8 @@ ACTUAL SALE sheet (retail/scattered by column), and the KPO's ISSUANCE /
 RETURN rows (`DRIssuance`), where sale = issued − returned is saved as the
 DR's retail sale. Amounts use the BIZOM retail (DD non-filer) price list.
 The Sale File's "Madam adjustment" tab (`distribution.DRAdjustment`, Hamza 23 Dec
-2026) takes each DR's Banam in M: company book only — it counts as the DR's sale
-on the Closing DSR, shows as Madam pending on the godown sheet, and fills the DR
+2026) takes each DR's Banam in M: company book only — it is already inside the
+salesman's sale, so it is not added to the Closing DSR (Hamza, 24 Dec); it shows as Madam pending on the godown sheet, and fills the DR
 Cash Settlement's Banam FMC / NC (`dr-settlements/adjustment/`). No stock posting.
 Minus entries are Wasooli. Kamran's godown sheet (`warehouses/godown.py`) is its own
 running book since 23 Dec 2026: it restarts from Hamza's latest closing on hand

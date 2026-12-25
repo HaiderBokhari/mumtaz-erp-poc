@@ -273,13 +273,18 @@ export default function SalesEntryPage() {
   }, [data, grid, iss, issOriginal])
 
   // Each DR's whole-day amount (retail + scattered, all brands), to compare with the BIZOM dashboard.
-  const { dayAmount, dayM } = useMemo(() => {
+  // dayRetail: the same sale all at the retail rate, for the FBR check, because the scattered
+  // rate difference is already taken off there by the Wholesale column (Hamza, 25 Dec 2026:
+  // otherwise it came off twice).
+  const { dayAmount, dayM, dayRetail } = useMemo(() => {
     const out: Record<string, number> = {}
     const outM: Record<string, number> = {}
-    if (!data) return { dayAmount: out, dayM: outM }
+    const outR: Record<string, number> = {}
+    if (!data) return { dayAmount: out, dayM: outM, dayRetail: outR }
     for (const dr of data.drs) {
       let rs = 0
       let m = 0
+      let retailRs = 0
       for (const c of data.columns) {
         const sides = iss[dr.id]?.[c.key]
         const fromIssuance = sides && (num(sides.issued) || num(sides.returned) || num(issOriginal[dr.id]?.[c.key]?.issued))
@@ -290,11 +295,13 @@ export default function SalesEntryPage() {
         rs += retail * num(data.prices[saleChannel(dr, 'RETAIL')]?.[c.key])
         rs += num(grid[dr.id]?.SCATTERED?.[c.key]) * num(data.prices[saleChannel(dr, 'SCATTERED')]?.[c.key])
         m += retail + num(grid[dr.id]?.SCATTERED?.[c.key])
+        retailRs += (retail + num(grid[dr.id]?.SCATTERED?.[c.key])) * num(data.prices[saleChannel(dr, 'RETAIL')]?.[c.key])
       }
       out[dr.id] = rs
       outM[dr.id] = m
+      outR[dr.id] = retailRs
     }
-    return { dayAmount: out, dayM: outM }
+    return { dayAmount: out, dayM: outM, dayRetail: outR }
   }, [data, grid, iss, issOriginal])
 
   // Hamza, 23 Dec 2026: scattered sale at the difference of retail and scattered rate goes in the Wholesale column.
@@ -319,20 +326,6 @@ export default function SalesEntryPage() {
     })
   }, [wsAuto])
 
-  // Madam Banam counts as the DR's retail-channel sale on the company book (Closing DSR, Hamza 23 Dec 2026).
-  const companyByChannel = useMemo(() => {
-    const out: Record<string, Record<string, number>> = clone(colByChannel)
-    if (!data) return out
-    for (const dr of data.drs) {
-      for (const [key, v] of Object.entries(adj[dr.id] ?? {})) {
-        if (!num(v)) continue
-        const ch = saleChannel(dr, 'RETAIL')
-        out[ch] = out[ch] ?? {}
-        out[ch][key] = (out[ch][key] ?? 0) + num(v)
-      }
-    }
-    return out
-  }, [data, colByChannel, adj])
 
   if (!data) return <div className="text-slate-500">Loading...</div>
 
@@ -396,8 +389,7 @@ export default function SalesEntryPage() {
       </div>
 
       {mode === 'CLOSING' ? (
-        <ClosingDSR date={date} cols={cols} refreshKey={String(loadTick)} colByChannel={companyByChannel} unsaved={changeCount}
-          banam={Object.fromEntries(cols.map((c) => [c.key, data.drs.reduce((t, dr) => t + num(adj[dr.id]?.[c.key]), 0)]))} />
+        <ClosingDSR date={date} cols={cols} refreshKey={String(loadTick)} colByChannel={colByChannel} unsaved={changeCount} />
       ) : mode === 'ADJUST' ? (
         <AdjustmentTable
           data={data} cols={cols} adj={adj} original={adjOriginal} price={price} dayAmount={dayAmount} dayM={dayM}
@@ -407,7 +399,7 @@ export default function SalesEntryPage() {
         <IssuanceTable
           stock={stock}
           data={data} cols={cols} iss={iss} original={issOriginal} price={price} onChange={setIssCell} grid={grid}
-          dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} colByChannel={colByChannel} wsAuto={wsAuto}
+          dash={dash} dashOriginal={dashOriginal} dayAmount={dayAmount} dayRetail={dayRetail} colByChannel={colByChannel} wsAuto={wsAuto}
           onDash={(drId, slot, v) => setDash((d) => ({ ...d, [drId]: { ...(d[drId] ?? {}), [slot]: v } }))}
         />
       ) : (
@@ -571,8 +563,9 @@ function moveGridFocus(e: KeyboardEvent<HTMLInputElement>, di: number, ci: numbe
   }
 }
 
-function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal, dayAmount, colByChannel, onDash, stock, grid, wsAuto }: {
+function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal, dayAmount, dayRetail, colByChannel, onDash, stock, grid, wsAuto }: {
   wsAuto: Record<string, number>
+  dayRetail: Record<string, number>
   stock: Record<string, GodownCell> | null
   grid: Grid
   data: DayResponse
@@ -590,7 +583,8 @@ function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal
   // FBR is what is left of the gap once TTP, wholesale and incentive are explained (team, 30 Nov 2026).
   const fbr = (drId: number) => {
     const d = dash[drId] ?? {}
-    return (dayAmount[drId] ?? 0) - num(d.amount) - num(d.ttp) - num(d.wholesale) - num(d.incentive)
+    // At the retail rate: the scattered discount is the Wholesale slot, taken off once (Hamza, 25 Dec 2026).
+    return (dayRetail[drId] ?? 0) - num(d.amount) - num(d.ttp) - num(d.wholesale) - num(d.incentive)
   }
   const slotTotals: Record<Slot, number> = { amount: 0, ttp: 0, wholesale: 0, incentive: 0 }
   let fbrTotal = 0
@@ -778,8 +772,8 @@ function IssuanceTable({ data, cols, iss, original, onChange, dash, dashOriginal
 /**
  * Madam adjustment (Hamza, 23 Dec 2026): each DR's Banam for the day in M, by brand. Invoiced in
  * BIZOM but the stock stays in the godown, so Company = Actual + Banam. The amount fills the DR
- * Cash Settlement's Banam FMC / NC; the Closing DSR counts it in the DR's channel; the godown
- * sheet shows it as Madam pending. No stock, revenue or commission change.
+ * Cash Settlement's Banam FMC / NC; the godown sheet shows it as Madam pending. Not on the
+ * Closing DSR: it is already inside the salesman's sale (Hamza, 24 Dec 2026). No stock, revenue or commission change.
  */
 function AdjustmentTable({ data, cols, adj, original, price, dayAmount, dayM, onChange }: {
   data: DayResponse
@@ -843,8 +837,8 @@ function AdjustmentTable({ data, cols, adj, original, price, dayAmount, dayM, on
       <p className="text-sm text-slate-600 max-w-4xl">
         Type each DR&rsquo;s <b>Madam Banam</b> in M (invoiced in BIZOM, stock stays in the godown); <b>Wasooli</b> (sold
         without a BIZOM invoice) as a minus. Company = Actual + Banam &minus; Wasooli.
-        The Banam amount fills the DR Cash Settlement (Banam FMC / NC); the Closing DSR counts it as that DR&rsquo;s
-        sale; the godown sheet shows it as Madam pending. Stock and commission follow the actual sale only.
+        The Banam amount fills the DR Cash Settlement (Banam FMC / NC); the godown sheet shows it as Madam pending.
+        It is not added to the Closing DSR: it is already inside the salesman&rsquo;s sale (Hamza, 24 Dec). Stock and commission follow the actual sale only.
       </p>
       <div className="card sale-grid overflow-auto max-h-[calc(100vh-16rem)]">
         <table className="data-table">
@@ -1036,9 +1030,8 @@ type DsrColumn = Column & { base?: string; bizom_name?: string }
 type DsrCell = Record<string, string> & { dsr_corrections?: Record<string, string>; on_hand?: string }
 const DSR_SALE_ROWS = ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
 
-function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved, banam }: {
+function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
   date: string; cols: Column[]; refreshKey: string; colByChannel: Record<string, Record<string, number>>; unsaved: number
-  banam: Record<string, number>
 }) {
   const [cells, setCells] = useState<Record<string, DsrCell> | null>(null)
   const [dsrCols, setDsrCols] = useState<DsrColumn[] | null>(null)
@@ -1105,7 +1098,6 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved, banam }: {
     { label: 'Shop sale', get: (c) => fig(c, 'SHOP'), edit: 'SHOP' },
     { label: 'Transfer', get: transfer },
     { label: 'Total sale', get: totalSale, strong: true },
-    { label: 'of which Madam adjustment (Banam)', get: (c) => banam[c] ?? 0 },
     { label: 'Free stock', get: (c) => v(c, 'FREE_STOCK') },
     { label: 'Closing balance', get: dsrClosing, strong: true },
     { label: 'Closing balance in outers', get: (c) => toPacks(c, dsrClosing(c)), strong: true, outers: true },
@@ -1272,7 +1264,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved, banam }: {
         sectionOf={(k) => section[k]} />}
       <p className="text-xs text-slate-500">
         Hamza&rsquo;s running book: opening is yesterday&rsquo;s DSR closing; add PTC receiving, transfers and free stock
-        from the Godown Sheet, less the channel-wise sale (Madam adjustment included) from the sale file (the same totals as
+        from the Godown Sheet, less the channel-wise sale from the sale file (the Madam adjustment is already inside the salesmen&rsquo;s sale, so it is not added) (the same totals as
         the sale file) to get the closing. The last two rows match it with the godown closing on Akhtar bhai&rsquo;s sheet; a
         difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
         (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). <b>Edit Closing DSR</b> corrects figures for the file given to
@@ -1419,7 +1411,7 @@ function DailyReview({ date, refreshKey, today }: { date: string; refreshKey: st
         </div>
       </div>
       <p className="text-xs text-slate-500 no-print">
-        In M. MTD and SS Today are this Closing DSR&rsquo;s channel-wise sale (Sale File, Madam adjustment and corrections).
+        In M. MTD and SS Today are this Closing DSR&rsquo;s channel-wise sale (Sale File and corrections).
         Working days leave out Sundays; Gone counts today. Target per day = target &divide; total days; balance target = target
         &minus; MTD; RRR = balance target &divide; balance days; +/− = SS Today &divide; RRR. Shop sale counts in DD.
       </p>
