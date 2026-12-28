@@ -370,6 +370,12 @@ def bizom_closing_order(keys):
         elif ref and ref.startswith('VELO-'):
             key = f"V{ids.get(ref)}"
         out.append({'label': label, 'key': key if key in keys else None})
+    # Products added later (e.g. Velo 8 mg, from the New product form): at the end of the list.
+    listed = {o['key'] for o in out}
+    for sku in SKU.objects.filter(category=SKU.CATEGORY_NC, status=SKU.STATUS_ACTIVE).order_by('id'):
+        key = f'V{sku.id}'
+        if key in keys and key not in listed:
+            out.append({'label': sku.bizom_name or sku.name, 'key': key})
     return out
 
 

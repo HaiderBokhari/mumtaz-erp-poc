@@ -78,6 +78,9 @@ class SKU(models.Model):
         ordering = ['brand__name', 'name']
         verbose_name = 'SKU'
         verbose_name_plural = 'SKUs'
+        # Hamza, 28 Dec 2026: add a new product (e.g. Velo 8 mg) and set its rates and DR
+        # commission himself; given per person on the Users screen (owner always has it).
+        permissions = [('manage_products', 'Can add products and set their rates and commission')]
 
     def __str__(self):
         return f'{self.code} - {self.name}'

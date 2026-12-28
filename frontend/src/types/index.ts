@@ -14,6 +14,7 @@ export interface Me {
   is_superuser: boolean
   is_staff: boolean
   roles: string[]
+  can_manage_products?: boolean
   profile: {
     phone: string
     dr_code: string

@@ -30,6 +30,21 @@ class UserProfileSerializer(serializers.ModelSerializer):
         read_only_fields = ['is_blocked', 'must_change_password', 'reset_requested_at']
 
 
+def _product_permission():
+    from django.contrib.auth.models import Permission
+    return Permission.objects.filter(content_type__app_label='catalog', codename='manage_products').first()
+
+
+def _has_product_permission(user):
+    return user.user_permissions.filter(content_type__app_label='catalog', codename='manage_products').exists()
+
+
+def _set_product_permission(user, allowed):
+    perm = _product_permission()
+    if perm:
+        (user.user_permissions.add if allowed else user.user_permissions.remove)(perm)
+
+
 class UserSerializer(serializers.ModelSerializer):
     """
     Administrator's user screen (requirement doc, Access Control #3: create, edit and
@@ -42,6 +57,8 @@ class UserSerializer(serializers.ModelSerializer):
         source='groups', queryset=Group.objects.all(), many=True, required=False
     )
     is_admin = serializers.BooleanField(source='is_superuser', required=False)
+    # Hamza, 28 Dec 2026: may add products and set their rates / commission (catalog.manage_products).
+    can_manage_products = serializers.BooleanField(required=False, write_only=True)
     password = serializers.CharField(write_only=True, required=False, allow_blank=True)
     has_password = serializers.SerializerMethodField()
 
@@ -50,6 +67,7 @@ class UserSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'username', 'first_name', 'last_name', 'email', 'is_active', 'is_admin',
             'roles', 'group_ids', 'profile', 'last_login', 'date_joined', 'password', 'has_password',
+            'can_manage_products',
         ]
         read_only_fields = ['is_active', 'last_login', 'date_joined']
 
@@ -87,10 +105,12 @@ class UserSerializer(serializers.ModelSerializer):
         groups = validated_data.pop('groups', [])
         password = validated_data.pop('password', '') or temporary_password()
         is_admin = validated_data.pop('is_superuser', False)
+        products = validated_data.pop('can_manage_products', False)
         user = User(**validated_data, is_superuser=is_admin, is_staff=is_admin)
         user.set_password(password)
         user.save()
         user.groups.set(groups)
+        _set_product_permission(user, products)
         user.profile, _ = UserProfile.objects.update_or_create(
             user=user, defaults={**profile_data, 'must_change_password': True})
         user.temporary_password = password
@@ -101,6 +121,9 @@ class UserSerializer(serializers.ModelSerializer):
         profile_data = validated_data.pop('profile', None)
         groups = validated_data.pop('groups', None)
         validated_data.pop('password', None)   # passwords change only through reset_password
+        products = validated_data.pop('can_manage_products', None)
+        if products is not None:
+            _set_product_permission(instance, products)
         if 'is_superuser' in validated_data:
             instance.is_staff = validated_data['is_superuser']
         for attr, value in validated_data.items():
@@ -114,6 +137,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        data['can_manage_products'] = _has_product_permission(instance)
         if getattr(instance, 'temporary_password', None):
             data['temporary_password'] = instance.temporary_password
         return data
@@ -127,11 +151,16 @@ class MeSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'id', 'username', 'first_name', 'last_name', 'email',
-            'is_superuser', 'is_staff', 'roles', 'profile',
+            'is_superuser', 'is_staff', 'roles', 'profile', 'can_manage_products',
         ]
+
+    can_manage_products = serializers.SerializerMethodField()
 
     def get_roles(self, obj):
         return list(obj.groups.values_list('name', flat=True))
+
+    def get_can_manage_products(self, obj):
+        return obj.is_superuser or _has_product_permission(obj)
 
 
 class ChangePasswordSerializer(serializers.Serializer):

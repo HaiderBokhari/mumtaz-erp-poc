@@ -13,6 +13,7 @@ interface UserRow {
   email: string
   is_active: boolean
   is_admin: boolean
+  can_manage_products?: boolean
   roles: string[]
   last_login: string | null
   has_password: boolean
@@ -30,7 +31,7 @@ interface UserRow {
 }
 interface FormState {
   first_name: string; last_name: string; username: string; email: string; phone: string
-  role: string; warehouse: string; is_admin: boolean; dr_code: string; sales_channel: string; supervisor: string
+  role: string; warehouse: string; is_admin: boolean; can_manage_products: boolean; dr_code: string; sales_channel: string; supervisor: string
   password: string
 }
 
@@ -38,7 +39,7 @@ const DR_ROLE = 'Distribution Representative'
 const FSO_ROLE = 'Field Sales Officer'
 const CHANNELS = [['', '—'], ['DD', 'DD (urban)'], ['VDD', 'VDD (rural)'], ['MANDI', 'Mandi (wholesale device)'], ['SHOP', 'Shop sale (RTF)']]
 const EMPTY: FormState = {
-  first_name: '', last_name: '', username: '', email: '', phone: '', role: '', warehouse: '', is_admin: false,
+  first_name: '', last_name: '', username: '', email: '', phone: '', role: '', warehouse: '', is_admin: false, can_manage_products: false,
   dr_code: '', sales_channel: '', supervisor: '', password: '',
 }
 
@@ -96,7 +97,7 @@ export default function UsersPage() {
     setForm(u === 'new' ? EMPTY : {
       first_name: u.first_name, last_name: u.last_name, username: u.username, email: u.email,
       phone: u.profile?.phone ?? '', role: u.roles[0] ?? '', warehouse: u.profile?.warehouse ? String(u.profile.warehouse) : '',
-      is_admin: u.is_admin, dr_code: u.profile?.dr_code ?? '', sales_channel: u.profile?.sales_channel ?? '',
+      is_admin: u.is_admin, can_manage_products: !!u.can_manage_products, dr_code: u.profile?.dr_code ?? '', sales_channel: u.profile?.sales_channel ?? '',
       supervisor: u.profile?.supervisor ? String(u.profile.supervisor) : '', password: '',
     })
   }
@@ -107,7 +108,7 @@ export default function UsersPage() {
     const isDr = form.role === DR_ROLE
     const body: Record<string, unknown> = {
       first_name: form.first_name.trim(), last_name: form.last_name.trim(), username: form.username.trim(),
-      email: form.email.trim(), is_admin: form.is_admin,
+      email: form.email.trim(), is_admin: form.is_admin, can_manage_products: form.can_manage_products,
       group_ids: form.role && roleId(form.role) ? [roleId(form.role)] : [],
       profile: {
         phone: form.phone.trim(), warehouse: form.warehouse ? Number(form.warehouse) : null,
@@ -265,6 +266,15 @@ export default function UsersPage() {
               <span className="text-slate-500"> — full access to everything, and can add users, reset passwords and block people. Only for the owner and the system admin.</span>
             </span>
           </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-0.5" checked={form.can_manage_products || form.is_admin} disabled={form.is_admin}
+              onChange={(e) => set('can_manage_products', e.target.checked)} />
+            <span>
+              <span className="font-medium">Can add products and rates</span>
+              <span className="text-slate-500"> — add a new product (e.g. a new Velo) and change product rates, cost and DR commission
+                (Brands &amp; SKUs). Rates drive every amount in the system, so only for the owner and Hamza bhai.</span>
+            </span>
+          </label>
           {error && <div className="rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2">{error}</div>}
           <div className="flex gap-2">
             <button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Saving...' : editing === 'new' ? 'Add user' : 'Save'}</button>
@@ -299,6 +309,7 @@ export default function UsersPage() {
                 <td className="whitespace-nowrap">
                   {u.roles.join(', ') || '—'}
                   {u.is_admin && <span className="badge bg-brand-100 text-brand-700 ml-1">Admin</span>}
+                  {!u.is_admin && u.can_manage_products && <span className="badge bg-amber-100 text-amber-700 ml-1">Products &amp; rates</span>}
                   {u.profile?.dr_code && <div className="text-xs text-slate-400">{u.profile.dr_code}</div>}
                 </td>
                 <td className="whitespace-nowrap">{whName(u.profile?.warehouse ?? null)}</td>

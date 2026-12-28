@@ -1,18 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState } from 'react'
 import api from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import type { Brand, Paginated, SKU } from '../types'
 import { formatMoney } from '../utils/format'
+import ProductSetup from '../components/ProductSetup'
 
 export default function CatalogPage() {
   const [brands, setBrands] = useState<Brand[]>([])
   const [skus, setSkus] = useState<SKU[]>([])
   const [brandFilter, setBrandFilter] = useState<number | ''>('')
   const [loading, setLoading] = useState(true)
-  const { isPtc } = useAuth()
+  const { me } = useAuth()
+  // Hamza, 28 Dec 2026: new product and rates, for the owner and whoever has "Can add products and rates".
+  const canManage = !!(me?.is_superuser || me?.can_manage_products)
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState({ code: '', name: '', brand: '', variant: '', pack_size: '', sticks_per_pack: '20', current_cost_price: '' })
-  const [error, setError] = useState('')
 
   async function loadBrands() {
     const res = await api.get<Paginated<Brand> | Brand[]>('brands/', { params: { page_size: 200 } })
@@ -34,24 +35,6 @@ export default function CatalogPage() {
   useEffect(() => { loadBrands() }, [])
   useEffect(() => { loadSkus() }, [brandFilter])
 
-  async function handleCreate(e: FormEvent) {
-    e.preventDefault()
-    setError('')
-    try {
-      await api.post('skus/', {
-        ...form,
-        brand: Number(form.brand),
-        sticks_per_pack: Number(form.sticks_per_pack),
-        current_cost_price: form.current_cost_price || '0',
-      })
-      setShowForm(false)
-      setForm({ code: '', name: '', brand: '', variant: '', pack_size: '', sticks_per_pack: '20', current_cost_price: '' })
-      loadSkus()
-    } catch (err: any) {
-      setError(err?.response?.data ? JSON.stringify(err.response.data) : 'Could not create SKU.')
-    }
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -59,27 +42,12 @@ export default function CatalogPage() {
           <h1 className="text-xl font-semibold">Brands &amp; SKUs</h1>
           <p className="text-sm text-slate-500">{brands.length} brands &middot; {skus.length} SKUs shown</p>
         </div>
-        {!isPtc && <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
-          {showForm ? 'Cancel' : '+ New SKU'}
+        {canManage && <button className="btn-primary" onClick={() => setShowForm((s) => !s)}>
+          {showForm ? 'Close' : '+ New product / change rates'}
         </button>}
       </div>
 
-      {showForm && (
-        <form onSubmit={handleCreate} className="card p-4 grid grid-cols-2 md:grid-cols-4 gap-3">
-          <input className="input" placeholder="SKU code" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required />
-          <input className="input" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
-          <select className="input" value={form.brand} onChange={(e) => setForm({ ...form, brand: e.target.value })} required>
-            <option value="">Brand...</option>
-            {brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
-          <input className="input" placeholder="Variant" value={form.variant} onChange={(e) => setForm({ ...form, variant: e.target.value })} />
-          <input className="input" placeholder="Pack size (e.g. 20 HL)" value={form.pack_size} onChange={(e) => setForm({ ...form, pack_size: e.target.value })} required />
-          <input className="input" type="number" placeholder="Sticks per pack" value={form.sticks_per_pack} onChange={(e) => setForm({ ...form, sticks_per_pack: e.target.value })} />
-          <input className="input" type="number" step="0.01" placeholder="Cost price" value={form.current_cost_price} onChange={(e) => setForm({ ...form, current_cost_price: e.target.value })} />
-          <button type="submit" className="btn-primary">Save SKU</button>
-          {error && <div className="col-span-full text-sm text-red-600">{error}</div>}
-        </form>
-      )}
+      {showForm && canManage && <ProductSetup onSaved={loadSkus} />}
 
       <div className="flex items-center gap-3">
         <select className="input max-w-xs" value={brandFilter} onChange={(e) => setBrandFilter(e.target.value ? Number(e.target.value) : '')}>

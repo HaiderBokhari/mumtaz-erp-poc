@@ -1,7 +1,11 @@
+import datetime
+
 from django.utils import timezone
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from accounts.permissions import RolePermission
 
@@ -99,3 +103,36 @@ class ChannelPriceViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(changed_by=self.request.user)
+
+
+class CanManageProducts(BasePermission):
+    """Owner, or a user given 'Can add products and rates' on the Users screen (Hamza, 28 Dec 2026)."""
+
+    def has_permission(self, request, view):
+        from .products import can_manage
+        return can_manage(request.user)
+
+
+class ProductSetupView(APIView):
+    """New Velo product, or new rates / commission for a product from a date (see catalog/products.py)."""
+
+    permission_classes = [CanManageProducts]
+
+    def get(self, request):
+        from .products import form_data, product_detail
+        sku_id = request.query_params.get('sku')
+        if sku_id:
+            sku = SKU.objects.filter(pk=sku_id).first()
+            if not sku:
+                return Response({'detail': 'No such product.'}, status=404)
+            day = request.query_params.get('date')
+            return Response(product_detail(sku, datetime.date.fromisoformat(day) if day else None))
+        return Response(form_data())
+
+    def post(self, request):
+        from .products import product_detail, save_product
+        try:
+            sku, changes = save_product(request.data, request.user)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=400)
+        return Response({'product': product_detail(sku), 'changes': changes})

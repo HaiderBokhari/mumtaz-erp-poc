@@ -133,6 +133,10 @@ running book since 23 Dec 2026: it restarts from Hamza's latest closing on hand
 (`DSROnHand`), then his own lines (his DR-wise issuance, typed RTF / shop sale, D&D...)
 and the Madam adjustment; Madam pending (memo) sits below the closing. Music Edition
 packs and CbPMO LEP are SKUs of their own (`client_updates._split_packs`).
+New products and rate changes (Hamza, 28 Dec 2026): Brands & SKUs → "New product / change rates"
+(`catalog/products.py`, `/api/product-setup/`) — a new Velo SKU (own Sale File column by itself), or new
+cost / channel rates (by date, non-filer and filer) / DR commission for any SKU. Owner, or a user with
+`catalog.manage_products` ("Can add products and rates" tick on the Users screen).
 
 **Stock cut-over, 23 Dec 2026 (team request, 24 Dec):** `client_updates._stock_reset` posted one
 `ADJUSTMENT` per SKU (reference `RESET-20261223`, dated 23 Dec 23:59) bringing Sargodha HQ to Hamza's
