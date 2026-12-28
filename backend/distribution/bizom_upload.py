@@ -55,7 +55,10 @@ def _so_ids(numbers):
 
 
 def _norm(name):
-    return re.sub(r'\s+', ' ', (name or '').strip()).lower()
+    # BIZOM writes some names with a long dash ("VELO Berry Frost 4mg \u2013 Nano \u2013 15s", Awais 28 Dec):
+    # every kind of dash counts as "-", so they match the SKU name.
+    name = re.sub(r'[\u2010-\u2015\u2212]', '-', name or '')
+    return re.sub(r'\s+', ' ', name.strip()).lower()
 
 
 def _open_csv(file_obj, filename):

@@ -76,6 +76,14 @@ class DashboardView(APIView):
 
     def get(self, request):
         start, end, label, months = month_range(request)
+        # Mueed (29 Dec 2026): a daily view as well as the month. ?date=YYYY-MM-DD shows that one day.
+        day = request.query_params.get('date')
+        if day:
+            try:
+                start = end = datetime.date.fromisoformat(day)
+            except ValueError:
+                return Response({'detail': 'date must be YYYY-MM-DD'}, status=400)
+            label = start.strftime('%Y-%m')
         company = _company_lines(start, end)
         actual = _actual_rows(start, end)
 
@@ -128,9 +136,20 @@ class DashboardView(APIView):
 
         channels = (
             company.values(channel=F('sales_order__channel__channel_type'))
-            .annotate(value=_money_sum(F('quantity') * F('unit_price')))
-            .order_by('-value')
+            .annotate(m=_money_sum('quantity'), value=_money_sum(F('quantity') * F('unit_price')))
+            .order_by('-m')
         )
+        # Mueed (29 Dec 2026): quantity (M) first. Cigarettes (FMC) and Velo (NC) are kept apart, as the
+        # Sale File does, since a Velo M is not a cigarette M.
+        split = {}
+        for book, qs, qty in (('actual', actual, 'quantity_m'), ('company', company, 'quantity')):
+            for row in qs.values(cat=F('sku__category')).annotate(m=_money_sum(qty)):
+                split[f"{book}_{(row['cat'] or 'FMC').lower()}_m"] = row['m']
+        stock_split = {
+            f"stock_{(r['sku__category'] or 'FMC').lower()}_m": r['m']
+            for r in StockLevel.objects.exclude(warehouse__code='SGD-ADJ').values('sku__category')
+            .annotate(m=_money_sum('quantity'))
+        }
 
         receivable_parties = Party.objects.exclude(party_type=Party.SUPPLIER).values_list('id', flat=True)
         outstanding = PartyBalance.objects.filter(party_id__in=receivable_parties).aggregate(
@@ -144,6 +163,10 @@ class DashboardView(APIView):
         return Response({
             'month': label,
             'months': months,
+            'date': start.isoformat() if day else '',
+            'latest_day': max(daily).isoformat() if daily else '',
+            **{k: split.get(k, D0) for k in ('actual_fmc_m', 'actual_nc_m', 'company_fmc_m', 'company_nc_m')},
+            **{k: stock_split.get(k, D0) for k in ('stock_fmc_m', 'stock_nc_m')},
             'actual_sales_value': revenue,
             'actual_sales_m': actual_tot['m'],
             'company_sales_value': company_tot['value'],
@@ -168,7 +191,7 @@ class DashboardView(APIView):
             'brands': sorted(
                 [{'brand': b, **vals} for b, vals in brands.items()], key=lambda r: -r['company_value'],
             ),
-            'channels': [{'channel': r['channel'], 'value': r['value']} for r in channels],
+            'channels': [{'channel': r['channel'], 'm': r['m'], 'value': r['value']} for r in channels],
         })
 
 

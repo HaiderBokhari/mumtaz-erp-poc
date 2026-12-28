@@ -16,20 +16,29 @@ const COMPANY_COLOR = '#94a3b8'
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null)
   const [month, setMonth] = useState('')
+  // Mueed (29 Dec 2026): a daily view beside the month, and quantity (M) first instead of rupees.
+  const [view, setView] = useState<'month' | 'day'>('month')
+  const [day, setDay] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
     setLoading(true)
     api
-      .get<DashboardData>('reports/dashboard/', { params: month ? { month } : {} })
+      .get<DashboardData>('reports/dashboard/', { params: view === 'day' && day ? { date: day } : month ? { month } : {} })
       .then((res) => {
         setData(res.data)
         setMonth(res.data.month)
+        setError('')
       })
       .catch(() => setError('Could not load dashboard data.'))
       .finally(() => setLoading(false))
-  }, [month])
+  }, [month, view, day])
+
+  function showDay() {
+    setDay((d) => d || data?.latest_day || new Date().toLocaleDateString('en-CA'))
+    setView('day')
+  }
 
   if (loading && !data) return <div className="text-slate-500">Loading dashboard...</div>
   if (error) return <div className="text-red-600">{error}</div>
@@ -37,8 +46,8 @@ export default function DashboardPage() {
 
   const daily = data.daily.map((row) => ({
     day: row.day.slice(8),
-    Actual: row.actual_value,
-    'Company (BIZOM)': row.company_value,
+    Actual: Number(row.actual_m),
+    'Company (BIZOM)': Number(row.company_m),
   }))
   const brands = data.brands.map((row) => ({
     brand: row.brand,
@@ -46,28 +55,43 @@ export default function DashboardPage() {
     'Company (BIZOM)': Math.round(row.company_m),
   }))
   const s = data.settlements
-  const gapPct = data.company_sales_value ? (data.gap_value / data.company_sales_value) * 100 : 0
+  const gapPct = Number(data.company_sales_m) ? (Number(data.gap_m) / Number(data.company_sales_m)) * 100 : 0
+  const split = (fmc: number, nc: number) => `Cigarettes ${formatM(fmc)} · Velo ${formatM(nc)}`
+  const isDay = view === 'day' && !!data.date
+  const period = isDay
+    ? new Date(data.date + 'T00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+    : monthLabel(data.month)
+  const periodWord = isDay ? 'this day' : 'this month'
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Owner Dashboard &mdash; {monthLabel(data.month)}</h1>
+          <h1 className="text-xl font-semibold">Owner Dashboard &mdash; {period}</h1>
           <p className="text-sm text-slate-500">
-            Actual sales (what DRs physically sold) beside the company version in BIZOM. Loaded from your
-            September BIZOM export and daily actual-sale sheet.
+            Actual sales (what DRs physically sold, from the Sale File) beside the company version in BIZOM, in M.
           </p>
         </div>
-        {data.months.length > 0 && <MonthPicker months={data.months} value={data.month} onChange={setMonth} />}
+        <div className="flex items-center gap-2 no-print">
+          <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden text-sm">
+            <button type="button" className={`px-3 py-1.5 ${view === 'month' ? 'bg-brand-600 text-white' : 'bg-white'}`} onClick={() => setView('month')}>Month</button>
+            <button type="button" className={`px-3 py-1.5 ${view === 'day' ? 'bg-brand-600 text-white' : 'bg-white'}`} onClick={showDay}>Day</button>
+          </div>
+          {view === 'day'
+            ? <input type="date" className="input w-auto" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} />
+            : data.months.length > 0 && <MonthPicker months={data.months} value={data.month} onChange={setMonth} />}
+        </div>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard label="Actual sales" value={formatRsShort(data.actual_sales_value)} hint={formatM(data.actual_sales_m)} />
-        <StatCard label="Company sales (BIZOM)" value={formatRsShort(data.company_sales_value)} hint={formatM(data.company_sales_m)} />
+        <StatCard label="Actual sales" value={formatM(data.actual_sales_m)}
+          hint={`${split(data.actual_fmc_m, data.actual_nc_m)} · ${formatRsShort(data.actual_sales_value)}`} />
+        <StatCard label="Company sales (BIZOM)" value={formatM(data.company_sales_m)}
+          hint={`${split(data.company_fmc_m, data.company_nc_m)} · ${formatRsShort(data.company_sales_value)}`} />
         <StatCard
           label="Madam gap (BIZOM − actual)"
-          value={formatRsShort(data.gap_value)}
-          hint={`${formatM(data.gap_m)} · ${gapPct.toFixed(1)}% of BIZOM`}
+          value={formatM(data.gap_m)}
+          hint={`${gapPct.toFixed(1)}% of BIZOM · ${formatRsShort(data.gap_value)}`}
           tone="warning"
         />
         <StatCard
@@ -76,11 +100,12 @@ export default function DashboardPage() {
           hint={`Gross margin ${data.gross_margin_pct}% · gross ${formatRsShort(data.gross_profit)}`}
           tone="good"
         />
-        <StatCard label="Stock on hand (all godowns)" value={formatRsShort(data.stock_value)} hint="At PTC invoice rate" />
+        <StatCard label="Stock on hand now" value={formatM(Number(data.stock_fmc_m) + Number(data.stock_nc_m))}
+          hint={`${split(data.stock_fmc_m, data.stock_nc_m)} · ${formatRsShort(data.stock_value - data.adjusted_stock_value)}`} />
         <StatCard
           label="Held in adjusted godown"
-          value={formatRsShort(data.adjusted_stock_value)}
-          hint="Madam Banam stock, kept apart"
+          value={formatM(data.stock_by_warehouse.find((w) => w.code === 'SGD-ADJ')?.m ?? 0)}
+          hint={`Madam Banam stock, kept apart · ${formatRsShort(data.adjusted_stock_value)}`}
           tone="warning"
         />
         <StatCard
@@ -97,23 +122,23 @@ export default function DashboardPage() {
         />
       </div>
 
-      <div className="card p-4">
+      {!isDay && <div className="card p-4">
         <div className="flex items-center justify-between mb-3">
-          <div className="text-sm font-medium text-slate-600">Daily sales value: actual vs company</div>
+          <div className="text-sm font-medium text-slate-600">Daily sales (M): actual vs company</div>
           <Link to="/company-vs-actual" className="text-sm text-brand-600 hover:underline no-print">Full comparison &rarr;</Link>
         </div>
         <ResponsiveContainer width="100%" height={280}>
           <LineChart data={daily}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
             <XAxis dataKey="day" tick={{ fontSize: 12 }} />
-            <YAxis tick={{ fontSize: 12 }} width={80} tickFormatter={(v) => formatRsShort(v).replace('Rs ', '')} />
-            <Tooltip formatter={(v: number) => `Rs ${formatMoney(v)}`} labelFormatter={(d) => `Day ${d}`} />
+            <YAxis tick={{ fontSize: 12 }} width={70} tickFormatter={(v) => formatNumber(v)} />
+            <Tooltip formatter={(v: number) => formatM(v)} labelFormatter={(d) => `Day ${d}`} />
             <Legend />
             <Line type="monotone" dataKey="Company (BIZOM)" stroke={COMPANY_COLOR} strokeWidth={2} dot={false} />
             <Line type="monotone" dataKey="Actual" stroke={ACTUAL_COLOR} strokeWidth={2} dot={false} />
           </LineChart>
         </ResponsiveContainer>
-      </div>
+      </div>}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="card p-4 lg:col-span-2">
@@ -133,7 +158,7 @@ export default function DashboardPage() {
 
         <div className="space-y-4">
           <div className="card p-4">
-            <div className="text-sm font-medium text-slate-600 mb-2">DR settlements this month</div>
+            <div className="text-sm font-medium text-slate-600 mb-2">DR settlements {periodWord}</div>
             <dl className="text-sm space-y-1.5">
               <Row label="Slips settled" value={formatNumber(s.count)} />
               <Row label="Cash received" value={`Rs ${formatMoney(s.cash)}`} />

@@ -311,6 +311,14 @@ export interface LeaveRequest {
 export interface DashboardData {
   month: string
   months: string[]
+  date: string
+  latest_day: string
+  actual_fmc_m: number
+  actual_nc_m: number
+  company_fmc_m: number
+  company_nc_m: number
+  stock_fmc_m: number
+  stock_nc_m: number
   actual_sales_value: number
   actual_sales_m: number
   company_sales_value: number
@@ -329,7 +337,7 @@ export interface DashboardData {
   low_stock_alerts: number
   daily: { day: string; actual_value: number; company_value: number; actual_m: number; company_m: number }[]
   brands: { brand: string; actual_m: number; company_m: number; actual_value: number; company_value: number }[]
-  channels: { channel: string; value: number }[]
+  channels: { channel: string; m: number; value: number }[]
 }
 
 export interface ComparisonRow {
