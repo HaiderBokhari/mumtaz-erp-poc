@@ -338,7 +338,7 @@ def day_sheet(day):
 # Hamza's BIZOM closing on hand, in the order BIZOM asks for it (22 Dec 2026). Cigarettes by
 # Sale File column (AY = Capstan Filter, SX = Gold Flake, Hamza 22 Dec), Velo by SKU code
 # ('ME:' = that flavour's Music Edition column). None = no Closing DSR column for it yet
-# (Lucky Strike: no SKU in the system yet; the other LEP packs).
+# (Lucky Strike: no SKU in the system yet). B&H / JP / JPGL LEP are discontinued (Hamza, 28 Dec 2026).
 BIZOM_CLOSING_ORDER = [
     ('DUNHIL LITE', 'DHL'), ('DH SWISS', 'DHS'), ('DH SPL', 'JPGLSP'), ('JPGL', 'JPGL'), ('B&H', 'BH'),
     ('ELITE', 'CE'), ('JP', 'JP'), ('AY', 'CF'), ('CBPMO', 'CBPM'), ('SX', 'GF'), ('EMBASSY', 'EMB'),
@@ -347,7 +347,7 @@ BIZOM_CLOSING_ORDER = [
     ('PM 14', 'VELO-PM14M'), ('Mango Flame 14MG', 'VELO-MF14M'), ('STROM 14 MG', 'VELO-PS14M'),
     ('GRAPE', 'VELO-GG10M'), ('PM 17', 'VELO-PM17M'), ('GRAPE 17', 'VELO-GG17M'), ('LUCKY BERRY', 'LSB'),
     ('MINT', 'LSM'), ('SELECT', 'CSEL'), ('bf 6', 'VELO-BF6MN15S'), ('pm 6', 'VELO-PM6MN15S'),
-    ('perpmint 10 mg', 'VELO-FP10M'), ('b&h lep', None), ('jp lep', None), ('jpgl lep', None),
+    ('perpmint 10 mg', 'VELO-FP10M'),   # B&H / JP / JPGL LEP: discontinued by PTC (Hamza, 28 Dec 2026)
     ('cbpmo lep', 'CBPMLEP'), ('PM 10', 'ME:VELO-PM10M'), ('BF 10', 'ME:VELO-BF10M'),
     ('TROPICAL ICE', 'ME:VELO-TI10M'), ('WM', 'ME:VELO-WW10M'), ('GRAPE', 'ME:VELO-GG10M'),
     ('FL', 'ME:VELO-FL10M'), ('PM 6', 'ME:VELO-PM6MN15S'), ('BF 6', 'ME:VELO-BF6MN15S'),
