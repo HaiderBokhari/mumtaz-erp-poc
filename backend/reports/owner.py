@@ -417,7 +417,7 @@ def stock_tab(start, end, prev_start, prev_end):
             continue
         rows.append({
             'name': sku.name, 'category': sku.category, 'on_hand': round(qty, 3), 'adjusted': round(adjusted.get(sku_id, 0.0), 3),
-            'per_day': round(per_day, 3), 'days': round(qty / per_day, 1) if per_day > 0 else None,
+            'per_day': round(per_day, 3), 'days': (round(qty / per_day, 1) if qty > 0 else 0) if per_day > 0 else None,  # out of (or below) stock = 0 days
             'minimum': minimum.get(sku_id), 'low': sku_id in minimum and qty < minimum[sku_id],
             'received': round(received.get(sku_id, 0.0), 3), 'sold': round(sold.get(sku_id, 0.0), 3),
             'value': round(qty * float(sku.current_cost_price or 0), 2),

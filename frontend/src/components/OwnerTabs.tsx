@@ -80,24 +80,41 @@ const GROUPS = [{ key: 'FMC', label: 'Cigarettes' }, { key: 'NC', label: 'Velo' 
 
 /* ------------------------------------------------------------------ Sales */
 
+function Toggle<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden text-sm no-print">
+      {options.map(([k, label]) => (
+        <button key={k} type="button" className={`px-3 py-1 ${value === k ? 'bg-brand-600 text-white' : 'bg-white'}`} onClick={() => onChange(k)}>{label}</button>
+      ))}
+    </div>
+  )
+}
+
 function Sales({ d, compare }: { d: Data; compare: string }) {
-  const [split, setSplit] = useState(false)
+  // Show all outlets, or only non-filer / only filer ones; "split" puts both side by side in every channel.
+  const [who, setWho] = useState<'all' | 'non_filer' | 'filer' | 'split'>('all')
+  const split = who === 'split'
   const channels: { key: string; label: string }[] = d.channels
-  const cols = 3 + channels.length * (split ? 2 : 1) + 2
+  const cell = (r: Data, c: string) => (who === 'non_filer' || who === 'filer' ? r.channels[c][who] : r.channels[c].non_filer + r.channels[c].filer)
+  const side = (r: Data, k: 'non_filer' | 'filer') => channels.reduce((t, c) => t + r.channels[c.key][k], 0)
+  const bizom = (r: Data) => channels.reduce((t, c) => t + cell(r, c.key), 0)
+  const cols = 1 + channels.length * (split ? 2 : 1) + (split ? 3 : 0) + 3
+  const whoLabel = who === 'non_filer' ? ' (non-filer outlets only)' : who === 'filer' ? ' (filer outlets only)' : ''
   return (
     <>
-      <Card title="Sales by product and channel (M)"
-        hint="Channel columns are from BIZOM invoices; the Sale File column is what was physically sold.">
-        <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden text-sm mb-3 no-print">
-          <button type="button" className={`px-3 py-1 ${!split ? 'bg-brand-600 text-white' : 'bg-white'}`} onClick={() => setSplit(false)}>By channel</button>
-          <button type="button" className={`px-3 py-1 ${split ? 'bg-brand-600 text-white' : 'bg-white'}`} onClick={() => setSplit(true)}>Channel × filer / non-filer</button>
+      <Card title={`Sales by product and channel (M)${whoLabel}`}
+        hint="Channel and filer columns are from BIZOM invoices; the Sale File column is what was physically sold (it has no filer split).">
+        <div className="mb-3">
+          <Toggle value={who} onChange={setWho}
+            options={[['all', 'All outlets'], ['non_filer', 'Non-filer only'], ['filer', 'Filer only'], ['split', 'Non-filer and filer side by side']]} />
         </div>
         <table className="data-table text-sm">
           <thead>
             <tr>
               <th rowSpan={split ? 2 : 1}>Product</th>
               {channels.map((c) => <th key={c.key} colSpan={split ? 2 : 1} className="text-right" title={c.label}>{c.label.split(' (')[0]}</th>)}
-              <th rowSpan={split ? 2 : 1} className="text-right">BIZOM total</th>
+              {split && <><th rowSpan={2} className="text-right">Non-filer total</th><th rowSpan={2} className="text-right">Filer total</th><th rowSpan={2} className="text-right">Filer share</th></>}
+              <th rowSpan={split ? 2 : 1} className="text-right">BIZOM total{whoLabel ? ` ${who === 'filer' ? 'filer' : 'non-filer'}` : ''}</th>
               <th rowSpan={split ? 2 : 1} className="text-right">Sale File</th>
               <th rowSpan={split ? 2 : 1} className="text-right">Sale File {compare}</th>
             </tr>
@@ -108,29 +125,27 @@ function Sales({ d, compare }: { d: Data; compare: string }) {
               const rows = d.skus.filter((r: Data) => r.category === g.key)
               if (!rows.length) return null
               const tot = (f: (r: Data) => number) => rows.reduce((s: number, r: Data) => s + f(r), 0)
+              const row = (label: ReactNode, f: (fn: (r: Data) => number) => number, bold = false) => {
+                const nf = f((r) => side(r, 'non_filer'))
+                const fl = f((r) => side(r, 'filer'))
+                return (
+                  <tr className={bold ? 'font-semibold' : ''}>
+                    <td className="whitespace-nowrap">{label}</td>
+                    {channels.map((c) => split
+                      ? <Fragment key={c.key}><td className="text-right">{m(f((r) => r.channels[c.key].non_filer))}</td><td className="text-right">{m(f((r) => r.channels[c.key].filer))}</td></Fragment>
+                      : <td key={c.key} className="text-right">{m(f((r) => cell(r, c.key)))}</td>)}
+                    {split && <><td className="text-right">{m(nf)}</td><td className="text-right">{m(fl)}</td><td className="text-right">{nf + fl ? pct((fl / (nf + fl)) * 100) : '–'}</td></>}
+                    <td className="text-right font-medium">{m(f(bizom))}</td>
+                    <td className="text-right font-medium">{m(f((r) => r.actual_m))}</td>
+                    <td className="text-right">{change(f((r) => r.actual_m), f((r) => r.prev_actual_m))}</td>
+                  </tr>
+                )
+              }
               return (
                 <Fragment key={g.key}>
                   <tr><td colSpan={cols} className="bg-slate-50 font-semibold">{g.label}</td></tr>
-                  {rows.map((r: Data) => (
-                    <tr key={r.id}>
-                      <td className="whitespace-nowrap">{r.name}</td>
-                      {channels.map((c) => split
-                        ? <Fragment key={c.key}><td className="text-right">{m(r.channels[c.key].non_filer)}</td><td className="text-right">{m(r.channels[c.key].filer)}</td></Fragment>
-                        : <td key={c.key} className="text-right">{m(r.channels[c.key].non_filer + r.channels[c.key].filer)}</td>)}
-                      <td className="text-right font-medium">{m(r.company_m)}</td>
-                      <td className="text-right font-medium">{m(r.actual_m)}</td>
-                      <td className="text-right">{change(r.actual_m, r.prev_actual_m)}</td>
-                    </tr>
-                  ))}
-                  <tr className="font-semibold">
-                    <td className="whitespace-nowrap">Total {g.label.toLowerCase()}</td>
-                    {channels.map((c) => split
-                      ? <Fragment key={c.key}><td className="text-right">{m(tot((r) => r.channels[c.key].non_filer))}</td><td className="text-right">{m(tot((r) => r.channels[c.key].filer))}</td></Fragment>
-                      : <td key={c.key} className="text-right">{m(tot((r) => r.channels[c.key].non_filer + r.channels[c.key].filer))}</td>)}
-                    <td className="text-right">{m(tot((r) => r.company_m))}</td>
-                    <td className="text-right">{m(tot((r) => r.actual_m))}</td>
-                    <td className="text-right">{change(tot((r) => r.actual_m), tot((r) => r.prev_actual_m))}</td>
-                  </tr>
+                  {rows.map((r: Data) => <Fragment key={r.id}>{row(r.name, (fn) => fn(r))}</Fragment>)}
+                  {row(`Total ${g.label.toLowerCase()}`, tot, true)}
                 </Fragment>
               )
             })}
@@ -339,7 +354,7 @@ function Money({ d }: { d: Data }) {
 function Stock({ d }: { d: Data }) {
   return (
     <>
-      <Card title="Stock by product, Sargodha HQ" hint="Red: below about 3 days, or below its minimum.">
+      <Card title="Stock by product, Sargodha HQ" hint="Red: below about 3 days, or below its minimum. A minus on hand means more was sold than the system has received (a PTC delivery not entered yet).">
         <table className="data-table text-sm">
           <thead><tr><th>Product</th><th className="text-right">On hand (M)</th><th className="text-right">Average day (M)</th><th className="text-right">Days of stock</th>
             <th className="text-right">Minimum</th><th className="text-right">Received in period</th><th className="text-right">Sold in period</th>
