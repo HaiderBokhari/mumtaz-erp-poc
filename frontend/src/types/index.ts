@@ -335,6 +335,7 @@ export interface DashboardData {
   outstanding_receivables: number
   open_purchase_orders: number
   low_stock_alerts: number
+  low_stock: { sku: string; code: string; category: string; warehouse: string; on_hand: number; minimum: number; short: number; days_left: number | null }[]
   daily: { day: string; actual_value: number; company_value: number; actual_m: number; company_m: number }[]
   brands: { brand: string; actual_m: number; company_m: number; actual_value: number; company_value: number }[]
   channels: { channel: string; m: number; value: number }[]

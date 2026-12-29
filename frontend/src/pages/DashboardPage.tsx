@@ -19,6 +19,7 @@ export default function DashboardPage() {
   // Mueed (29 Dec 2026): a daily view beside the month, and quantity (M) first instead of rupees.
   const [view, setView] = useState<'month' | 'day'>('month')
   const [day, setDay] = useState('')
+  const [showLow, setShowLow] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -118,9 +119,36 @@ export default function DashboardPage() {
           label="Low stock alerts"
           value={formatNumber(data.low_stock_alerts)}
           tone={data.low_stock_alerts > 0 ? 'warning' : 'good'}
-          hint="Below 3 days of actual sales"
+          hint={data.low_stock_alerts > 0 ? 'Below 3 days of sale · click to see which' : 'Below 3 days of actual sales'}
+          onClick={data.low_stock_alerts > 0 ? () => setShowLow((v) => !v) : undefined}
+          active={showLow}
         />
       </div>
+
+      {showLow && data.low_stock.length > 0 && (
+        <div className="card p-4">
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-sm font-medium text-slate-600">Low stock: below about 3 days of actual sale</div>
+            <button type="button" className="text-sm text-slate-500 hover:underline no-print" onClick={() => setShowLow(false)}>Close</button>
+          </div>
+          <table className="data-table">
+            <thead><tr><th>Product</th><th>Godown</th><th className="text-right">On hand (M)</th><th className="text-right">Minimum (M)</th>
+              <th className="text-right">Short by (M)</th><th className="text-right">Days left</th></tr></thead>
+            <tbody>
+              {data.low_stock.map((r) => (
+                <tr key={r.code + r.warehouse}>
+                  <td>{r.sku}</td><td>{r.warehouse}</td>
+                  <td className="text-right">{formatNumber(Number(r.on_hand))}</td>
+                  <td className="text-right">{formatNumber(Number(r.minimum))}</td>
+                  <td className="text-right text-amber-600 font-medium">{formatNumber(Number(r.short))}</td>
+                  <td className="text-right">{r.days_left ?? '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-2 text-xs text-slate-500">Days left = on hand ÷ a normal day's sale of that product. Stock is as of now.</p>
+        </div>
+      )}
 
       {!isDay && <div className="card p-4">
         <div className="flex items-center justify-between mb-3">

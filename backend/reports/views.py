@@ -155,9 +155,20 @@ class DashboardView(APIView):
         outstanding = PartyBalance.objects.filter(party_id__in=receivable_parties).aggregate(
             total=_money_sum('balance'))['total']
 
-        low_stock_count = sum(
-            1 for level in SafetyStockLevel.objects.select_related('warehouse', 'sku') if level.is_below_minimum
-        )
+        # Mueed (29 Dec 2026): the low stock card opens a list of which products are low.
+        low_stock = []
+        for level in SafetyStockLevel.objects.select_related('warehouse', 'sku'):
+            on_hand = level.current_quantity
+            if on_hand < level.minimum_quantity:
+                per_day = level.minimum_quantity / 3  # the minimum is ~3 days of actual sale
+                low_stock.append({
+                    'sku': level.sku.name, 'code': level.sku.code, 'category': level.sku.category,
+                    'warehouse': level.warehouse.name, 'on_hand': on_hand, 'minimum': level.minimum_quantity,
+                    'short': level.minimum_quantity - on_hand,
+                    'days_left': round(_f(max(on_hand, D0) / per_day), 1) if per_day else None,
+                })
+        low_stock.sort(key=lambda r: (r['days_left'] is None, r['days_left'] or 0))
+        low_stock_count = len(low_stock)
 
         revenue = actual_tot['value']
         return Response({
@@ -187,6 +198,7 @@ class DashboardView(APIView):
             'open_purchase_orders': PurchaseOrder.objects.exclude(
                 status__in=[PurchaseOrder.STATUS_RECEIVED, PurchaseOrder.STATUS_CANCELLED]).count(),
             'low_stock_alerts': low_stock_count,
+            'low_stock': low_stock,
             'daily': [{'day': day.isoformat(), **vals} for day, vals in sorted(daily.items())],
             'brands': sorted(
                 [{'brand': b, **vals} for b, vals in brands.items()], key=lambda r: -r['company_value'],
