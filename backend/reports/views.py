@@ -801,3 +801,36 @@ class PtcDashboardView(APIView):
             'drs': drs,
             'top_outlets': top_outlets,
         })
+
+
+class OwnerTabView(APIView):
+    """
+    Owner dashboard tabs (Mueed, 29 Dec 2026): sales / drs / outlets / money / stock, see reports/owner.py.
+    Same period as the dashboard (?month= or ?date=). Owner only.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, tab):
+        from rest_framework.exceptions import NotFound, PermissionDenied
+
+        from . import owner
+
+        if not request.user.is_superuser:
+            raise PermissionDenied()
+        if tab not in owner.TABS:
+            raise NotFound()
+        start, end, label, months = month_range(request)
+        day = request.query_params.get('date')
+        if day:
+            try:
+                start = end = datetime.date.fromisoformat(day)
+            except ValueError:
+                return Response({'detail': 'date must be YYYY-MM-DD'}, status=400)
+            label = start.strftime('%Y-%m')
+        prev_start, prev_end, prev_label = owner.period(start, end, bool(day))
+        data = owner.TABS[tab](start, end, prev_start, prev_end)
+        notes = owner.coverage_notes(start, end) if tab in ('sales', 'drs', 'outlets') else []
+        data['notes'] = notes + data.get('notes', [])
+        return Response({'tab': tab, 'month': label, 'months': months, 'date': start.isoformat() if day else '',
+                         'start': start.isoformat(), 'end': end.isoformat(), 'compare_label': prev_label,
+                         'compare_start': prev_start.isoformat(), 'compare_end': prev_end.isoformat(), **data})

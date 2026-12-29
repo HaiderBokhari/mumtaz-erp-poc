@@ -7,6 +7,8 @@ import { Link } from 'react-router-dom'
 import api from '../api/client'
 import MonthPicker, { monthLabel } from '../components/MonthPicker'
 import StatCard from '../components/StatCard'
+import OwnerTabView, { OWNER_TABS, type OwnerTab } from '../components/OwnerTabs'
+import { useAuth } from '../context/AuthContext'
 import type { DashboardData } from '../types'
 import { formatM, formatMoney, formatNumber, formatRsShort } from '../utils/format'
 
@@ -20,6 +22,9 @@ export default function DashboardPage() {
   const [view, setView] = useState<'month' | 'day'>('month')
   const [day, setDay] = useState('')
   const [showLow, setShowLow] = useState(false)
+  // Owner tabs (Mueed, 29 Dec 2026): Sales, DRs, Outlets, Money, Stock beside the overview.
+  const { me } = useAuth()
+  const [tab, setTab] = useState<'overview' | OwnerTab>('overview')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -84,6 +89,18 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {me?.is_superuser && (
+        <div className="flex gap-1 border-b border-slate-200 no-print overflow-x-auto">
+          {[{ key: 'overview' as const, label: 'Overview' }, ...OWNER_TABS].map((t) => (
+            <button key={t.key} type="button" onClick={() => setTab(t.key)}
+              className={`px-4 py-2 text-sm -mb-px border-b-2 ${tab === t.key ? 'border-brand-600 text-brand-700 font-medium' : 'border-transparent text-slate-500 hover:text-slate-800'}`}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tab !== 'overview' ? <OwnerTabView tab={tab} params={isDay ? { date: data.date } : { month: data.month }} /> : <>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Actual sales" value={formatM(data.actual_sales_m)}
           hint={`${split(data.actual_fmc_m, data.actual_nc_m)} · ${formatRsShort(data.actual_sales_value)}`} />
@@ -209,6 +226,7 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
+      </>}
     </div>
   )
 }

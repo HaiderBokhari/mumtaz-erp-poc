@@ -137,6 +137,10 @@ New products and rate changes (Hamza, 28 Dec 2026): Brands & SKUs → "New produ
 (`catalog/products.py`, `/api/product-setup/`) — a new Velo SKU (own Sale File column by itself), or new
 cost / channel rates (by date, non-filer and filer) / DR commission for any SKU. Owner, or a user with
 `catalog.manage_products` ("Can add products and rates" tick on the Users screen).
+Owner dashboard tabs (Mueed, 29 Dec 2026): Overview / Sales / DRs / Outlets / Money / Stock, owner only
+(`reports/owner.py`, `/api/reports/owner/<tab>/`, same ?month= / ?date= as the dashboard; a day compares with the same
+weekday a week before, a month with the same days of last month). Channel / filer / outlet figures come from BIZOM;
+each tab lists its data gaps in `notes`. Money shows the 23 Dec cut-over (RESET-) on its own line.
 
 **Stock cut-over, 23 Dec 2026 (team request, 24 Dec):** `client_updates._stock_reset` posted one
 `ADJUSTMENT` per SKU (reference `RESET-20261223`, dated 23 Dec 23:59) bringing Sargodha HQ to Hamza's
