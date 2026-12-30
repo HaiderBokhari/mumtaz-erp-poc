@@ -1065,7 +1065,9 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
   const v = (c: string, k: string) => num(cells[c]?.[k])
   const received = (c: string) => v(c, 'PTC_RECEIVED') + v(c, 'po_received')
   // Figure before corrections, for each correctable row.
-  const baseOf = (c: string, row: string) => (row === 'OPENING' ? v(c, 'dsr_opening') : row === 'RECEIVED' ? received(c) : ch(c, row))
+  // Manual receiving (Hamza, 30 Dec 2026): typed here only, so it starts from 0.
+  const baseOf = (c: string, row: string) => (row === 'OPENING' ? v(c, 'dsr_opening') : row === 'RECEIVED' ? received(c)
+    : row === 'MANUAL_IN' ? 0 : ch(c, row))
   const saved = (c: string, row: string) => num(cells[c]?.dsr_corrections?.[row])
   const delta = (c: string, row: string) => {
     const d = drafts[c]?.[row]
@@ -1079,7 +1081,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
   // godown-sheet lines below; − channel-wise sale from the sale file; closing is then matched with the godown.
   const transfer = (c: string) => v(c, 'DEPOT_IN') + v(c, 'DEPOT_OUT') + v(c, 'other_transfers')
   // Kamran, 23 Dec 2026: D&D and short outers are godown-side, not on Hamza's DSR.
-  const dsrClosing = (c: string) => fig(c, 'OPENING') + fig(c, 'RECEIVED') + transfer(c) + v(c, 'FREE_STOCK') - totalSale(c)
+  const dsrClosing = (c: string) => fig(c, 'OPENING') + fig(c, 'RECEIVED') + fig(c, 'MANUAL_IN') + transfer(c) + v(c, 'FREE_STOCK') - totalSale(c)
   // The godown keeps Music Edition inside the normal flavour, so compare the two together.
   const isMusic = (c: string) => allCols.some((x) => x.key === c && x.base)
   const difference = (c: string) => (isMusic(c) ? NaN
@@ -1090,6 +1092,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
   const rows: { label: string; get?: (c: string) => number; edit?: string; strong?: boolean; outers?: boolean; tone?: 'diff'; onhand?: boolean }[] = [
     { label: 'Opening balance', get: (c) => fig(c, 'OPENING'), edit: 'OPENING', strong: true },
     { label: 'Received (PTC)', get: (c) => fig(c, 'RECEIVED'), edit: 'RECEIVED' },
+    { label: 'Manual receiving', get: (c) => fig(c, 'MANUAL_IN'), edit: 'MANUAL_IN' },
     { label: 'DD sale total', get: (c) => fig(c, 'DD'), edit: 'DD' },
     { label: 'VDD sale total', get: (c) => fig(c, 'VDD'), edit: 'VDD' },
     { label: 'DD W/S total (urban scattered)', get: (c) => fig(c, 'WS'), edit: 'WS' },
@@ -1126,7 +1129,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
     }
   }
   const changeCount = Object.values(changes).reduce((n, r) => n + Object.keys(r).length, 0)
-  const corrected = allCols.reduce((n, c) => n + Object.keys(cells[c.key]?.dsr_corrections ?? {}).length, 0)
+  const corrected = allCols.reduce((n, c) => n + Object.keys(cells[c.key]?.dsr_corrections ?? {}).filter((r) => r !== 'MANUAL_IN').length, 0)
 
   async function save() {
     setSaving(true); setMessage(''); setError('')
@@ -1134,7 +1137,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
       const res = await api.post('godown-sheet/dsr-corrections/', { date, values: changes })
       apply(res.data)
       setDrafts({}); setEditing(false)
-      setMessage(`Saved ${changeCount} correction${changeCount > 1 ? 's' : ''}.`)
+      setMessage(`Saved ${changeCount} figure${changeCount > 1 ? 's' : ''}.`)
     } catch (err: any) {
       setError(err?.response?.data?.detail ?? 'Could not save the corrections.')
     } finally {
@@ -1184,10 +1187,10 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         ) : (
           <>
             <button className="btn-primary" disabled={!changeCount || saving} onClick={save}>
-              {saving ? 'Saving...' : changeCount ? `Save ${changeCount} correction${changeCount > 1 ? 's' : ''}` : 'No changes'}
+              {saving ? 'Saving...' : changeCount ? `Save ${changeCount} figure${changeCount > 1 ? 's' : ''}` : 'No changes'}
             </button>
             <button className="btn-secondary" onClick={() => { setEditing(false); setDrafts({}) }}>Cancel</button>
-            <span className="text-xs text-slate-500">Type the correct figure; the Sale File figure stays as it is.</span>
+            <span className="text-xs text-slate-500">Type the correct figure (the Sale File figure stays as it is), or the day&rsquo;s manual receiving in M.</span>
           </>
         )}
         {corrected > 0 && !editing && <span className="text-xs text-amber-800">{corrected} figure{corrected > 1 ? 's' : ''} corrected on this day (shaded).</span>}
@@ -1226,7 +1229,7 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
                   : r.tone === 'diff' && Math.abs(total) >= 0.0005 ? 'text-red-600 font-medium' : ''}>
                   <td className={`sticky left-0 z-10 whitespace-nowrap ${r.strong ? 'bg-slate-50' : 'bg-white'}`}>{r.label}</td>
                   {sec.cols.map((c) => {
-                    const d = r.edit ? delta(c.key, r.edit) : 0
+                    const d = r.edit && r.edit !== 'MANUAL_IN' ? delta(c.key, r.edit) : 0
                     const shade = r.edit && Math.abs(d) >= 0.0005 ? 'bg-amber-100' : c.base ? 'bg-violet-50/50' : ''
                     const title = r.edit && Math.abs(d) >= 0.0005 ? `Before correction: ${fmt(baseOf(c.key, r.edit)) || '0'} (${d > 0 ? '+' : ''}${fmt(d)})` : undefined
                     return (
@@ -1269,7 +1272,8 @@ function ClosingDSR({ date, cols, refreshKey, colByChannel, unsaved }: {
         difference shows in red. Outers: 10 packs of 20, so 1 M = 5 outers. Velo blisters: 5 cans, so 1 M = 10 blisters
         (Nano 4mg / 6mg: 15 pouches a can, 1 blister = 0.075 M). <b>Edit Closing DSR</b> corrects figures for the file given to
         PTC (e.g. a BF 10 sale entered as PM 10), and moves Music Edition packs and CbPMO LEP (purple columns) out of their normal pack;
-        corrected figures are shaded, with the figure before correction on hover. <b>Enter closing on hand</b> records the
+        corrected figures are shaded, with the figure before correction on hover. <b>Manual receiving</b> is typed the same way
+        (Edit Closing DSR), in M: it adds to this DSR&rsquo;s closing and next-day opening only; Akhtar bhai enters his own on the godown sheet. <b>Enter closing on hand</b> records the
         day&rsquo;s actual closing; the next day&rsquo;s opening starts from it (earlier days&rsquo; entries no longer change it), and
         the BIZOM closing list uses it. Corrections change only this DSR and its
         next-day opening, not the Sale File, stock or accounts. The godown difference counts each flavour together with its

@@ -455,7 +455,9 @@ class DSRCorrection(models.Model):
     'ME<sku id>' (that flavour's Music Edition pack). row: OPENING, RECEIVED or a
     sale channel (DD, VDD, WS, MANDI, VWS, SHOP).
     """
-    ROWS = ['OPENING', 'RECEIVED', 'DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
+    # MANUAL_IN (Hamza, 30 Dec 2026): manual receiving he types on his DSR (Akhtar types his own on the
+    # godown sheet); not a correction of another figure, it adds to the DSR closing and carries forward.
+    ROWS = ['OPENING', 'RECEIVED', 'MANUAL_IN', 'DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
     SALE_ROWS = ['DD', 'VDD', 'WS', 'MANDI', 'VWS', 'SHOP']
 
     date = models.DateField(db_index=True)
