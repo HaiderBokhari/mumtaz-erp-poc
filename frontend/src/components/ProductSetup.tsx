@@ -27,7 +27,11 @@ function velo(flavour: string, mg: string, nano: boolean) {
 }
 
 export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
-  const [mode, setMode] = useState<'new' | 'change'>('new')
+  const [mode, setMode] = useState<'new' | 'fmc' | 'change'>('new')
+  // New cigarette (Hamza, 30 Dec 2026).
+  const [brands, setBrands] = useState<string[]>([])
+  const [brand, setBrand] = useState('')
+  const [column, setColumn] = useState('')
   const [types, setTypes] = useState<ChannelType[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [skuId, setSkuId] = useState('')
@@ -45,15 +49,16 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
-  const load = () => api.get<{ channel_types: ChannelType[]; products: Product[] }>('product-setup/').then((r) => {
+  const load = () => api.get<{ channel_types: ChannelType[]; products: Product[]; brands?: string[] }>('product-setup/').then((r) => {
     setTypes(r.data.channel_types)
+    setBrands(r.data.brands ?? [])
     setProducts(r.data.products)
   })
   useEffect(() => { load().catch(() => setError('Could not load the product list.')) }, [])
 
   const blankRates = (): Rates => Object.fromEntries(types.map((t) => [t.key, { non_filer: '', filer: '' }]))
-  function reset(next: 'new' | 'change') {
-    setMode(next); setError(''); setMessage(''); setSkuId(''); setFlavour(''); setMg(''); setNano(false)
+  function reset(next: 'new' | 'fmc' | 'change') {
+    setMode(next); setError(''); setMessage(''); setSkuId(''); setFlavour(''); setMg(''); setNano(false); setBrand(''); setColumn('')
     setBizomName(''); setCode(''); setCost(''); setRates(blankRates()); setRetail(''); setScattered(''); setFrom(today())
   }
   useEffect(() => { setRates(blankRates()) }, [types])  // eslint-disable-line react-hooks/exhaustive-deps
@@ -83,7 +88,9 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
         commission: { retail, scattered },
         ...(mode === 'new'
           ? { new: { flavour, mg, nano, bizom_name: bizomName.trim(), code: code.trim() } }
-          : { sku: Number(skuId) }),
+          : mode === 'fmc'
+            ? { new: { kind: 'fmc', brand, bizom_name: bizomName.trim(), column: column.trim(), code: code.trim() } }
+            : { sku: Number(skuId) }),
       }
       const r = await api.post<{ product: Detail; changes: string[] }>('product-setup/', body)
       setMessage(r.data.changes.length
@@ -91,7 +98,7 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
         : `Nothing changed for ${r.data.product.name}.`)
       await load()
       onSaved()
-      if (mode === 'new') { setMode('change'); setSkuId(String(r.data.product.id)) }
+      if (mode !== 'change') { setMode('change'); setSkuId(String(r.data.product.id)) }
     } catch (err: any) {
       setError(err?.response?.data?.detail ?? 'Could not save.')
     } finally {
@@ -103,6 +110,7 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
     <form onSubmit={save} className="card p-4 space-y-4">
       <div className="flex gap-2">
         <button type="button" className={mode === 'new' ? 'btn-primary' : 'btn-secondary'} onClick={() => reset('new')}>New Velo product</button>
+        <button type="button" className={mode === 'fmc' ? 'btn-primary' : 'btn-secondary'} onClick={() => reset('fmc')}>New cigarette product</button>
         <button type="button" className={mode === 'change' ? 'btn-primary' : 'btn-secondary'} onClick={() => reset('change')}>Change rates / commission</button>
       </div>
 
@@ -115,6 +123,18 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
           <label className="text-sm md:col-span-2">Name in BIZOM<input className="input" value={bizomName} onChange={(e) => setBizomName(e.target.value)} placeholder={auto?.name ?? 'VELO Polar Mint 8MG'} />
             <span className="text-xs text-slate-500">Leave blank to use {auto ? `"${auto.name}"` : 'the usual BIZOM form'}; type it exactly as BIZOM shows it if different.</span></label>
           <label className="text-sm">Code<input className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder={auto?.code ?? 'VELO-PM8M'} /></label>
+        </div>
+      ) : mode === 'fmc' ? (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
+          <label className="text-sm">Brand
+            <input className="input" list="fmc-brands" value={brand} onChange={(e) => setBrand(e.target.value)} placeholder="e.g. Lucky Strike" required />
+            <datalist id="fmc-brands">{brands.map((b) => <option key={b} value={b} />)}</datalist>
+          </label>
+          <label className="text-sm md:col-span-2">Name in BIZOM<input className="input" value={bizomName} onChange={(e) => setBizomName(e.target.value)} placeholder="e.g. Lucky Strike Berry KS 20/200" required />
+            <span className="text-xs text-slate-500">Type it exactly as BIZOM shows it, so BIZOM invoices match.</span></label>
+          <label className="text-sm">Sale File column name<input className="input" value={column} onChange={(e) => setColumn(e.target.value)} placeholder="e.g. Lucky Strike Berry" />
+            <span className="text-xs text-slate-500">Short name; blank = the BIZOM name.</span></label>
+          <label className="text-sm">Code (PTC code, optional)<input className="input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="made from the name" /></label>
         </div>
       ) : (
         <label className="text-sm block max-w-xl">Product
@@ -131,7 +151,7 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <label className="text-sm">From date<input className="input" type="date" value={from} onChange={(e) => setFrom(e.target.value)} required /></label>
-        <label className="text-sm">Cost (PTC invoice rate per M)<input className="input" type="number" step="0.01" min="0" value={cost} onChange={(e) => setCost(e.target.value)} required={mode === 'new'} /></label>
+        <label className="text-sm">Cost (PTC invoice rate per M)<input className="input" type="number" step="0.01" min="0" value={cost} onChange={(e) => setCost(e.target.value)} required={mode !== 'change'} /></label>
         <label className="text-sm">DR commission per M, retail<input className="input" type="number" step="0.01" min="0" value={retail} onChange={(e) => setRetail(e.target.value)} /></label>
         <label className="text-sm">DR commission per M, scattered<input className="input" type="number" step="0.01" min="0" value={scattered} onChange={(e) => setScattered(e.target.value)} /></label>
       </div>
@@ -143,7 +163,7 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
             <tr key={t.key}>
               <td>{t.label}</td>
               <td className="px-1"><input className="input text-right" type="number" step="0.01" min="0" value={rates[t.key]?.non_filer ?? ''}
-                onChange={(e) => setRate(t.key, 'non_filer', e.target.value)} required={mode === 'new'} /></td>
+                onChange={(e) => setRate(t.key, 'non_filer', e.target.value)} required={mode !== 'change'} /></td>
               <td className="px-1"><input className="input text-right" type="number" step="0.01" min="0" value={rates[t.key]?.filer ?? ''}
                 onChange={(e) => setRate(t.key, 'filer', e.target.value)} placeholder="same" /></td>
             </tr>
@@ -152,13 +172,13 @@ export default function ProductSetup({ onSaved }: { onSaved: () => void }) {
       </table>
       <p className="text-xs text-slate-500 max-w-3xl">
         The Sale File prices each sale from the non-filer rate (DD / VDD for retail, UWS / RWS for scattered); a blank filer rate
-        is the same as non-filer. Rates apply from the date chosen; earlier days keep their old rates. A new Velo appears in the
-        Sale File, Closing DSR, godown sheet and the BIZOM closing on hand list by itself.
+        is the same as non-filer. Rates apply from the date chosen; earlier days keep their old rates. A new Velo or cigarette appears
+        in the Sale File, Closing DSR, godown sheet and the BIZOM closing on hand list by itself, as its own column.
       </p>
 
       {error && <div className="rounded-lg bg-red-50 text-red-700 text-sm px-3 py-2">{error}</div>}
       {message && <div className="rounded-lg bg-emerald-50 text-emerald-700 text-sm px-3 py-2">{message}</div>}
-      <button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Saving…' : mode === 'new' ? 'Add product' : 'Save rates'}</button>
+      <button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Saving…' : mode !== 'change' ? 'Add product' : 'Save rates'}</button>
     </form>
   )
 }

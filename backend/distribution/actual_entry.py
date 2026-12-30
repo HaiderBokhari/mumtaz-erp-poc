@@ -87,6 +87,14 @@ def _velo_label(name):
     return ' '.join(w if w.isupper() else w.capitalize() for w in label.split())
 
 
+def extra_fmc_skus():
+    """Cigarette SKUs that no fixed sheet column covers (new products), not the placeholders for
+    unconfirmed PTC invoice codes."""
+    fixed = {n for c in SHEET_COLUMNS for n in c.get('skus', [])}
+    return [s for s in SKU.objects.filter(category=SKU.CATEGORY_FMC).order_by('id')
+            if (s.bizom_name or s.name) not in fixed and not s.name.startswith('Unconfirmed')]
+
+
 def entry_columns():
     """
     Columns of the daily entry screen: the sheet's cigarette (FMC) brands,
@@ -108,6 +116,9 @@ def entry_columns():
                             'section': 'FMC', 'group': 'Cigarettes (FMC)'})
             continue
         columns.append({**c, 'section': 'FMC', 'group': 'Cigarettes (FMC)'})
+    # Cigarettes added on the New product form (Hamza, 30 Dec 2026): a column each, after the sheet's own.
+    columns += [{'key': f'F{s.id}', 'label': s.variant or s.name, 'skus': [s.bizom_name or s.name],
+                 'section': 'FMC', 'group': 'Cigarettes (FMC)'} for s in extra_fmc_skus()]
     # Music Edition right after its flavour (Hamza, 23 Dec 2026).
     flavour = lambda s: re.sub(r'\s*ME$', '', _velo_label(s.bizom_name or s.name)).lower()  # noqa: E731
     velo = sorted(

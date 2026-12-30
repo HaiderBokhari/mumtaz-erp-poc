@@ -83,9 +83,50 @@ def product_detail(sku, day=None):
 def form_data():
     return {
         'channel_types': [{'key': k, 'label': lbl} for k, lbl in CHANNEL_TYPES],
+        'brands': list(Brand.objects.exclude(name__startswith='Unconfirmed').exclude(name__iexact='VELO')
+                       .order_by('name').values_list('name', flat=True)),
         'products': [{'id': s.id, 'code': s.code, 'name': s.bizom_name or s.name, 'category': s.category}
                      for s in SKU.objects.filter(status=SKU.STATUS_ACTIVE).order_by('category', 'name')],
     }
+
+
+def _new_checks(data, rates_in):
+    missing = [lbl for k, lbl in CHANNEL_TYPES if _money((rates_in.get(k) or {}).get('non_filer'), lbl) is None]
+    if missing:
+        raise ValueError('Rate needed for: ' + ', '.join(missing))
+    cost = _money(data.get('cost_price'), 'Cost price')
+    if cost is None:
+        raise ValueError('Cost price (PTC invoice rate per M) is needed')
+    return cost
+
+
+def _new_cigarette(new, data, rates_in, user):
+    """A new cigarette (FMC) SKU (Hamza, 30 Dec 2026): brand, its BIZOM name, a short Sale File column name."""
+    brand_name = ' '.join((new.get('brand') or '').split())
+    name = ' '.join((new.get('bizom_name') or '').split())
+    label = ' '.join((new.get('column') or '').split()) or name
+    if not brand_name or not name:
+        raise ValueError('Give the brand and the name exactly as BIZOM shows it')
+    if SKU.objects.filter(bizom_name__iexact=name).exists() or SKU.objects.filter(name__iexact=name).exists():
+        raise ValueError(f'{name} is already in the system: use "Change rates" for it')
+    code = (new.get('code') or '').strip().upper()
+    if not code:
+        code = re.sub(r'[^A-Z0-9]+', '-', name.upper()).strip('-')[:30]
+    if SKU.objects.filter(code__iexact=code).exists():
+        raise ValueError(f'Code {code} is already used: change the code')
+    cost = _new_checks(data, rates_in)
+    brand = Brand.objects.filter(name__iexact=brand_name).first()
+    if brand is None:
+        brand_code = re.sub(r'[^A-Z0-9]', '', brand_name.upper())[:10] or 'BRAND'
+        while Brand.objects.filter(code=brand_code).exists():
+            brand_code = brand_code[:8] + str(Brand.objects.count())
+        brand = Brand.objects.create(name=brand_name, code=brand_code)
+    sku = SKU.objects.create(
+        code=code, name=name, bizom_name=name, brand=brand, category=SKU.CATEGORY_FMC, variant=label[:100],
+        pack_size='20 HL', sticks_per_pack=20, current_cost_price=cost,
+    )
+    CostPriceHistory.objects.create(sku=sku, cost_price=cost, changed_by=user, note='New product')
+    return sku
 
 
 @transaction.atomic
@@ -102,7 +143,10 @@ def save_product(data, user):
     rates_in = data.get('rates') or {}
     changes = []
 
-    if data.get('new'):
+    if data.get('new') and data['new'].get('kind') == 'fmc':
+        sku = _new_cigarette(data['new'], data, rates_in, user)
+        changes.append(f'new product {sku.bizom_name}')
+    elif data.get('new'):
         new = data['new']
         flavour = (new.get('flavour') or '').strip()
         try:
@@ -119,12 +163,7 @@ def save_product(data, user):
             raise ValueError(f'Code {code} is already used: change the code')
         if SKU.objects.filter(bizom_name__iexact=name).exists():
             raise ValueError(f'{name} is already in the system: use "Change rates" for it')
-        missing = [lbl for k, lbl in CHANNEL_TYPES if _money((rates_in.get(k) or {}).get('non_filer'), lbl) is None]
-        if missing:
-            raise ValueError('Rate needed for: ' + ', '.join(missing))
-        cost = _money(data.get('cost_price'), 'Cost price')
-        if cost is None:
-            raise ValueError('Cost price (PTC invoice rate per M) is needed')
+        cost = _new_checks(data, rates_in)
         brand = Brand.objects.filter(name__iexact='VELO').first() or Brand.objects.create(name='VELO', code='VELO')
         variant = f'{flavour} {mg}MG' + (' - Nano - 15s' if nano else '')
         sku = SKU.objects.create(

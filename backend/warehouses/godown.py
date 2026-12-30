@@ -370,6 +370,13 @@ def bizom_closing_order(keys):
         elif ref and ref.startswith('VELO-'):
             key = f"V{ids.get(ref)}"
         out.append({'label': label, 'key': key if key in keys else None})
+    # New cigarettes (New product form): after the last cigarette, before the Velos.
+    from distribution.actual_entry import extra_fmc_skus
+
+    first_velo = next((i for i, (_, ref) in enumerate(BIZOM_CLOSING_ORDER)
+                       if (ref or '').startswith(('VELO-', 'ME:'))), len(out))
+    new_fmc = [{'label': s.bizom_name or s.name, 'key': f'F{s.id}'} for s in extra_fmc_skus() if f'F{s.id}' in keys]
+    out[first_velo:first_velo] = new_fmc
     # Products added later (e.g. Velo 8 mg, from the New product form): at the end of the list.
     listed = {o['key'] for o in out}
     for sku in SKU.objects.filter(category=SKU.CATEGORY_NC, status=SKU.STATUS_ACTIVE).order_by('id'):
