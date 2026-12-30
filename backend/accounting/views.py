@@ -381,3 +381,48 @@ class ExpenseRegisterView(APIView):
             'warehouse': wanted, 'head_office': head_office,
             'sections': [{'name': k, 'rows': sorted(sections[k], key=lambda r: r['code'])} for k in order],
         })
+
+
+class ExpenseUploadView(APIView):
+    """
+    Expense register → "Upload month" (Haider / Mueed, 30 Dec 2026): their expense workbook, one month's tab,
+    checked first (POST without confirm) then posted (confirm=1). See accounting/expense_upload.py.
+    multipart: file, month YYYY-MM, sheet (the month's tab), confirm 0/1.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from . import expense_upload as eu
+
+        user = request.user
+        if not (user.is_superuser or user.has_perm('accounting.add_voucher')):
+            raise PermissionDenied()
+        upload = request.FILES.get('file')
+        if upload is None:
+            raise ValidationError({'detail': 'Choose the expense sheet (.xlsx).'})
+        try:
+            year, month = map(int, str(request.data.get('month') or '').split('-'))
+            datetime.date(year, month, 1)
+        except ValueError:
+            raise ValidationError({'detail': 'Pick the month (YYYY-MM).'})
+        try:
+            names, _ = eu.read(upload)
+            sheet = request.data.get('sheet') or eu.guess_sheet(names, year, month)
+            upload.seek(0)
+            names, rows = eu.read(upload, sheet)
+        except ValueError as exc:
+            raise ValidationError({'detail': str(exc)})
+        except Exception:  # noqa: BLE001 - not an Excel workbook
+            raise ValidationError({'detail': 'Could not read the file. Upload their expense workbook as .xlsx.'})
+        state = eu.month_state(year, month)
+        out = {'sheets': names, 'sheet': sheet, 'month': f'{year}-{month:02d}', **state,
+               **eu.summary(rows, user.is_superuser)}
+        if str(request.data.get('confirm')) == '1':
+            if state['already_loaded']:
+                raise ValidationError({'detail': f'{year}-{month:02d} is already loaded from the sheet.'})
+            if not rows:
+                raise ValidationError({'detail': f'The "{sheet}" tab has no expenses.'})
+            eu.post_month(rows, year, month, user)
+            out['posted'] = True
+            out['already_loaded'] = True
+        return Response(out)

@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AccountGroupViewSet, ChartOfAccountViewSet, FinancialStatementsViewSet,
-    ExpenseRegisterView, JournalEntryViewSet, PartyViewSet, VoucherViewSet,
+    ExpenseRegisterView, ExpenseUploadView, JournalEntryViewSet, PartyViewSet, VoucherViewSet,
 )
 
 router = DefaultRouter()
@@ -14,4 +14,5 @@ router.register('vouchers', VoucherViewSet, basename='voucher')
 router.register('journal-entries', JournalEntryViewSet, basename='journal-entry')
 router.register('statements', FinancialStatementsViewSet, basename='statement')
 
-urlpatterns = [path('expense-register/', ExpenseRegisterView.as_view(), name='expense-register')] + router.urls
+urlpatterns = [path('expense-register/', ExpenseRegisterView.as_view(), name='expense-register'),
+               path('expense-upload/', ExpenseUploadView.as_view(), name='expense-upload')] + router.urls

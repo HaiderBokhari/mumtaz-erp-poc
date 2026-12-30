@@ -52,7 +52,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           <div className="text-xs text-white/60">Distribution ERP{isPtc ? '' : <> &middot; POC</>}</div>
         </div>
         <nav className="flex-1 px-3 py-4 space-y-1">
-          {(isPtc ? PTC_NAV : [...NAV_ITEMS, ...(me?.is_staff ? [{ to: '/users', label: 'Users', icon: '🔐' }] : [])]).map((item) => (
+          {(isPtc ? PTC_NAV : [...NAV_ITEMS, ...(me?.can_view_targets ? [{ to: '/targets', label: 'DR Targets', icon: '📌' }] : []), ...(me?.is_staff ? [{ to: '/users', label: 'Users', icon: '🔐' }] : [])]).map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

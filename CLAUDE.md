@@ -141,6 +141,11 @@ Owner dashboard tabs (Mueed, 29 Dec 2026): Overview / Sales / DRs / Outlets / Mo
 (`reports/owner.py`, `/api/reports/owner/<tab>/`, same ?month= / ?date= as the dashboard; a day compares with the same
 weekday a week before, a month with the same days of last month). Channel / filer / outlet figures come from BIZOM;
 each tab lists its data gaps in `notes`. Money shows the 23 Dec cut-over (RESET-) on its own line.
+Team self-service (30 Dec 2026): **DR Targets** page (`/targets`, `distribution/targets.py`) — type a DR's month
+target or upload their own target sheet for chosen months; rows are matched to DRs (remembered names in
+`DRNameAlias`, name / first word, FSO to split ties), 0 targets skipped, unclear rows held for a pick. Expense register
+→ "Upload month from Excel" (`accounting/expense_upload.py`) posts one month's tab once (EXP-YYYYMM), same posting as
+`client_updates`; owner rows go to the drawings accounts learnt from months already posted.
 
 **Stock cut-over, 23 Dec 2026 (team request, 24 Dec):** `client_updates._stock_reset` posted one
 `ADJUSTMENT` per SKU (reference `RESET-20261223`, dated 23 Dec 23:59) bringing Sargodha HQ to Hamza's

@@ -151,10 +151,19 @@ class MeSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'id', 'username', 'first_name', 'last_name', 'email',
-            'is_superuser', 'is_staff', 'roles', 'profile', 'can_manage_products',
+            'is_superuser', 'is_staff', 'roles', 'profile', 'can_manage_products', 'can_view_targets',
+            'can_upload_expenses',
         ]
 
     can_manage_products = serializers.SerializerMethodField()
+    can_view_targets = serializers.SerializerMethodField()
+    can_upload_expenses = serializers.SerializerMethodField()
+
+    def get_can_view_targets(self, obj):
+        return obj.is_superuser or obj.has_perm('distribution.view_salestarget')
+
+    def get_can_upload_expenses(self, obj):
+        return obj.is_superuser or obj.has_perm('accounting.add_voucher')
 
     def get_roles(self, obj):
         return list(obj.groups.values_list('name', flat=True))

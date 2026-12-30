@@ -6,6 +6,7 @@ import AccountingPage from './pages/AccountingPage'
 import CatalogPage from './pages/CatalogPage'
 import CompanyVsActualPage from './pages/CompanyVsActualPage'
 import DashboardPage from './pages/DashboardPage'
+import TargetsPage from './pages/TargetsPage'
 import HRPage from './pages/HRPage'
 import LoginPage from './pages/LoginPage'
 import PayoutPage from './pages/PayoutPage'
@@ -65,6 +66,7 @@ export default function App() {
       <Route path="/sales-orders" element={<PrivateRoute><SalesOrdersPage /></PrivateRoute>} />
       <Route path="/accounting" element={<PrivateRoute><AccountingPage /></PrivateRoute>} />
       <Route path="/hr" element={<PrivateRoute><HRPage /></PrivateRoute>} />
+      <Route path="/targets" element={<PrivateRoute><TargetsPage /></PrivateRoute>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )

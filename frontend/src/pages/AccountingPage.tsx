@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import api from '../api/client'
+import ExpenseUpload from '../components/ExpenseUpload'
 import type {
   AgedRow, BalanceSheet, CashflowStatement, ChartOfAccount, IncomeStatement,
   Paginated, Party, PartyLedger, Voucher, Warehouse,
@@ -438,13 +439,17 @@ function ExpenseRegisterTab() {
   const [branch, setBranch] = useState('')
   const [data, setData] = useState<Register | null>(null)
   const [error, setError] = useState('')
+  // Upload a month from their Excel sheet (Haider / Mueed, 30 Dec 2026).
+  const { me } = useAuth()
+  const [showUpload, setShowUpload] = useState(false)
+  const [reload, setReload] = useState(0)
 
   useEffect(() => {
     setError('')
     api.get<Register>('accounting/expense-register/', { params: { month, warehouse: branch || undefined } })
       .then((r) => setData(r.data))
       .catch(() => { setData(null); setError('Could not load the expense register.') })
-  }, [month, branch])
+  }, [month, branch, reload])
 
   const days = Array.from({ length: data?.days ?? 0 }, (_, i) => String(i + 1))
   const n = (v?: string) => (v ? Number(v) : 0)
@@ -464,7 +469,13 @@ function ExpenseRegisterTab() {
           </select>
         ) : <span className="text-sm text-slate-500">{branches.find((w) => w.id === lock)?.name ?? 'Your branch'} only</span>}
         <ExcelButton filename={`Expenses ${month}`} />
+        {me?.can_upload_expenses && (
+          <button type="button" className="btn-secondary" onClick={() => setShowUpload((v) => !v)}>
+            {showUpload ? 'Close upload' : 'Upload month from Excel'}
+          </button>
+        )}
       </div>
+      {showUpload && <ExpenseUpload month={month} onPosted={(m) => { setMonth(m); setReload((n) => n + 1) }} />}
       <p className="text-sm text-slate-500">
         Posted expense vouchers by head and day, in your expense sheet's layout. Expenses loaded from your
         register and salaries from payroll count under Sargodha. Draft vouchers are not included until posted.

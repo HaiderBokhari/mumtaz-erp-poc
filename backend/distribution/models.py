@@ -646,3 +646,17 @@ def dr_party_for(user):
         defaults={'party_type': Party.DR},
     )
     return party
+
+
+class DRNameAlias(models.Model):
+    """
+    How a DR is written in the team's own sheets (target sheet, Hamza 30 Dec 2026: "NAVEED 1", "MURTAZA", ...),
+    remembered once someone confirms the match on the Targets upload, so the next sheet matches by itself.
+    `name` is normalised (letters only, lower case: see distribution.targets.norm).
+    """
+    name = models.CharField(max_length=100, unique=True)
+    dr = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='name_aliases')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f'{self.name} -> {self.dr}'

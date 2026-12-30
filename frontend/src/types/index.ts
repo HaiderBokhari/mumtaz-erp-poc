@@ -15,6 +15,8 @@ export interface Me {
   is_staff: boolean
   roles: string[]
   can_manage_products?: boolean
+  can_view_targets?: boolean
+  can_upload_expenses?: boolean
   profile: {
     phone: string
     dr_code: string

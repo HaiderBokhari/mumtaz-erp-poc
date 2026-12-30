@@ -14,4 +14,8 @@ router.register('sales-targets', SalesTargetViewSet, basename='sales-target')
 router.register('dr-settlements', DRSettlementViewSet, basename='dr-settlement')
 router.register('actual-sales', ActualSaleViewSet, basename='actual-sale')
 
-urlpatterns = router.urls
+from django.urls import path
+
+from .views import TargetsView
+
+urlpatterns = [path('targets/', TargetsView.as_view(), name='targets')] + router.urls

@@ -6,7 +6,10 @@ from django.utils import timezone
 from django.db import transaction
 from rest_framework import viewsets
 from rest_framework.decorators import action
-from rest_framework.parsers import MultiPartParser
+from django.contrib.auth.models import User
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.parsers import JSONParser, MultiPartParser
+from rest_framework.views import APIView
 from rest_framework.response import Response
 
 from accounts.permissions import RolePermission
@@ -423,3 +426,86 @@ class SalesTargetViewSet(viewsets.ModelViewSet):
                 'actual_volume': actual,
             })
         return Response(rows)
+
+
+class TargetsView(APIView):
+    """
+    Targets screen (Haider / Mueed, 30 Dec 2026): see and type each DR's monthly target, or upload the team's
+    own target sheet for the months chosen (distribution/targets.py). GET ?month=YYYY-MM lists one month;
+    POST (multipart: file, months "2026-10,2026-11", picks JSON {row: dr id}, confirm 0/1) checks the sheet and,
+    with confirm=1, saves it; PUT {dr, month, target_m} sets one DR's month.
+    """
+    parser_classes = [MultiPartParser, JSONParser]
+
+    def _check(self, request, write):
+        perm = 'distribution.add_salestarget' if write else 'distribution.view_salestarget'
+        if not (request.user.is_superuser or request.user.has_perm(perm)):
+            raise PermissionDenied()
+
+    @staticmethod
+    def _month(value):
+        year, month = map(int, str(value).split('-'))
+        if not 1 <= month <= 12:
+            raise ValueError
+        return year, month
+
+    def get(self, request):
+        from . import targets
+        self._check(request, False)
+        try:
+            year, month = self._month(request.query_params.get('month') or timezone.localdate().strftime('%Y-%m'))
+        except ValueError:
+            return Response({'detail': 'month must be YYYY-MM'}, status=400)
+        set_for = targets.month_targets(year, month)
+        drs = [{**d, 'target_m': set_for.get(d['id'])} for d in targets.dr_list()]
+        months = sorted({f'{y}-{m:02d}' for y, m in SalesTarget.objects.values_list('year', 'month').distinct()}, reverse=True)
+        return Response({'month': f'{year}-{month:02d}', 'drs': drs, 'total': sum(v for v in set_for.values()),
+                         'months_with_targets': months,
+                         'can_edit': request.user.is_superuser or request.user.has_perm('distribution.add_salestarget')})
+
+    def put(self, request):
+        from . import targets
+        self._check(request, True)
+        try:
+            year, month = self._month(request.data.get('month'))
+            target = request.data.get('target_m')
+            target = float(target) if target not in (None, '') else 0
+            if target < 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response({'detail': 'Give the month (YYYY-MM) and a target of 0 or more.'}, status=400)
+        if not User.objects.filter(id=request.data.get('dr'), groups__name=targets.DR_GROUP).exists():
+            return Response({'detail': 'Pick a DR.'}, status=400)
+        targets.set_one(int(request.data['dr']), year, month, target, request.user)
+        return Response({'ok': True})
+
+    def post(self, request):
+        import json
+
+        from . import targets
+        self._check(request, True)
+        upload = request.FILES.get('file')
+        if upload is None:
+            return Response({'detail': 'Choose the target sheet (.xlsx).'}, status=400)
+        try:
+            months = [self._month(m) for m in str(request.data.get('months') or '').split(',') if m.strip()]
+        except ValueError:
+            return Response({'detail': 'Months must be YYYY-MM.'}, status=400)
+        if not months:
+            return Response({'detail': 'Pick the month(s) this sheet is for.'}, status=400)
+        try:
+            picks = json.loads(request.data.get('picks') or '{}')
+            rows = targets.read_sheet(upload)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=400)
+        except Exception:  # noqa: BLE001 - not an Excel file
+            return Response({'detail': 'Could not read the file. Upload the target sheet as .xlsx.'}, status=400)
+        matched, drs = targets.match_rows(rows, picks)
+        open_rows = [r for r in matched if r['how'] in ('choose', 'not found', 'twice')]
+        existing = {f'{y}-{m:02d}': SalesTarget.objects.filter(year=y, month=m).exists() for y, m in months}
+        result = {'rows': matched, 'drs': drs, 'months': [f'{y}-{m:02d}' for y, m in months],
+                  'replaces': [k for k, v in existing.items() if v], 'open': len(open_rows),
+                  'total_m': sum(r['target_m'] or 0 for r in matched if r['dr'] and r['how'] != 'zero')}
+        if str(request.data.get('confirm')) == '1':
+            result['saved'] = targets.save_targets(matched, months, request.user)
+        return Response(result)
