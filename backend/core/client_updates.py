@@ -648,8 +648,14 @@ class UpdateApplier:
             drs.setdefault(norm(user.first_name), user)
             drs[user.profile.dr_code.lower()] = user
         matched, unmatched, skipped_inactive = [], [], []
+        zero = []
         for row in targets['rows']:
             if row['target_m'] is None:
+                continue
+            # A 0 target is a DR with no target (TARGET OF OCT NOV DEC.xlsx, 30 Dec: "NAVEED" / "SAFDAR" under other
+            # FSOs). Their names match DRs who do have targets, so a 0 would wipe those: skip it, and say so.
+            if not row['target_m']:
+                zero.append(row['name'].strip())
                 continue
             user = drs.get(aliases.get(norm(row['name']), '').lower()) or drs.get(norm(row['name']))
             if user is None:
@@ -665,8 +671,9 @@ class UpdateApplier:
                 )
             matched.append(row['name'])
         self.log(f'Targets: {len(matched)} DRs set for {targets["months"]}; '
-                 f'not matched: {", ".join(unmatched) or "none"}; discontinued: {", ".join(skipped_inactive) or "none"}')
-        self.result['targets'] = {'matched': matched, 'unmatched': unmatched, 'discontinued': skipped_inactive}
+                 f'not matched: {", ".join(unmatched) or "none"}; discontinued: {", ".join(skipped_inactive) or "none"}; '
+                 f'0 target, skipped: {", ".join(zero) or "none"}')
+        self.result['targets'] = {'matched': matched, 'unmatched': unmatched, 'discontinued': skipped_inactive, 'zero': zero}
 
     def _expenses(self):
         months = self.u.get('expenses')

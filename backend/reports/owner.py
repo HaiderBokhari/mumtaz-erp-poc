@@ -372,6 +372,8 @@ def money_tab(start, end, prev_start, prev_end):
     cash_rows.sort(key=lambda r: -r['difference'])
 
     notes = ['Cost is at the current PTC invoice rate.']
+    if not pl['revenue']:
+        notes.append('No Sale File for this period, so there are no sales or cost of goods: profit shows expenses only.')
     if not expense_rows:
         notes.append('No expenses entered for this period, so net profit is higher than the real figure.')
     if pl['stock_cutover']:
