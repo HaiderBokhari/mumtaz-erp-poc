@@ -197,7 +197,9 @@ def drs_tab(start, end, prev_start, prev_end):
     mtd_company = {r['dr_id']: _f(r['m']) for r in _company(m_start, end).values(
         dr_id=F('sales_order__dr_id')).annotate(m=_sum('quantity'))}
     mtd_actual = {r['dr_id']: _f(r['m']) for r in _actual(m_start, end).values('dr_id').annotate(m=_sum('quantity_m'))}
-    days_left = _working_days(end, m_end)
+    # In month view the period runs to the month end; count the days left from the latest day with a Sale File.
+    as_of = ActualSale.objects.filter(date__range=(m_start, end)).aggregate(x=Max('date'))['x'] or end
+    days_left = _working_days(min(as_of, end), m_end)
 
     for s in DRSettlement.objects.filter(date__range=(start, end)):
         row = rows[s.dr_id]
