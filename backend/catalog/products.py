@@ -129,6 +129,25 @@ def _new_cigarette(new, data, rates_in, user):
     return sku
 
 
+def _take_over_alias(sku):
+    """
+    A BIZOM name that was set to "count as" another product (BIZOM Invoices upload) now belongs to the new
+    product (Hamza / Awais, 30 Dec 2026: John Player 20HL had been counted as JP Poly Pack until it got its own SKU).
+    """
+    from distribution.bizom_upload import _norm
+
+    mine = {_norm(sku.bizom_name), _norm(sku.name)}
+    out = []
+    for other in SKU.objects.exclude(pk=sku.pk).exclude(bizom_aliases=''):
+        names = [n for n in other.bizom_aliases.splitlines() if n.strip()]
+        keep = [n for n in names if _norm(n) not in mine]
+        if keep != names:
+            other.bizom_aliases = '\n'.join(keep)
+            other.save(update_fields=['bizom_aliases'])
+            out.append(f'BIZOM invoices for {sku.bizom_name} now go to it, no longer to {other.name}')
+    return out
+
+
 @transaction.atomic
 def save_product(data, user):
     """
@@ -192,6 +211,9 @@ def save_product(data, user):
         ChannelPrice.objects.update_or_create(channel=ch, sku=sku, effective_from=day,
                                               defaults={'price': price, 'changed_by': user})
         changes.append(f'{ch.name} {price}')
+
+    if data.get('new'):
+        changes += _take_over_alias(sku)
 
     comm = data.get('commission') or {}
     retail = _money(comm.get('retail'), 'Commission (retail)')
