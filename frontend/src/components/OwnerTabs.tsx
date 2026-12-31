@@ -302,9 +302,7 @@ function Money({ d }: { d: Data }) {
             {line('Gross profit', pl.gross_profit, { bold: true })}
             {line('Expenses', pl.expenses, { minus: true })}
             {line('Stock adjustments (damage / counts)', pl.stock_adjustments, { minus: true })}
-            {line('Net profit', pl.net_before_cutover, { bold: true, tone: pl.net_before_cutover < 0 ? 'text-red-600' : 'text-emerald-600' })}
-            {!!pl.stock_cutover && line('23 Dec stock cut-over (one-time, earlier months)', pl.stock_cutover, { minus: true })}
-            {!!pl.stock_cutover && line('Net after the cut-over', pl.net_profit, { bold: true })}
+            {line('Net profit', pl.net_profit, { bold: true, tone: pl.net_profit < 0 ? 'text-red-600' : 'text-emerald-600' })}
           </dl>
         </Card>
         <Card title="Expenses by head">

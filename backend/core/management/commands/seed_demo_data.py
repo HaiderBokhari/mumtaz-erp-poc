@@ -118,6 +118,7 @@ DEFAULT_ACCOUNTS = [
     (ChartOfAccount.ADVANCE_TAX_FBR, 'Advance income tax withheld (FBR)', ChartOfAccount.TYPE_ASSET),
     (ChartOfAccount.ACCOUNTS_PAYABLE, 'Accounts Payable', ChartOfAccount.TYPE_LIABILITY),
     (ChartOfAccount.OWNER_EQUITY, "Owner's Equity", ChartOfAccount.TYPE_EQUITY),
+    (ChartOfAccount.STOCK_CUTOVER, 'Stock cut-over (earlier months)', ChartOfAccount.TYPE_EQUITY),
     (ChartOfAccount.SALES_REVENUE, 'Sales Revenue', ChartOfAccount.TYPE_INCOME),
     (ChartOfAccount.COST_OF_GOODS_SOLD, 'Cost of Goods Sold', ChartOfAccount.TYPE_EXPENSE),
     (ChartOfAccount.INVENTORY_ADJUSTMENTS, 'Inventory Adjustments (damage/loss/count)', ChartOfAccount.TYPE_EXPENSE),

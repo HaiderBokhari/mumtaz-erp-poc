@@ -72,6 +72,8 @@ class ChartOfAccount(models.Model):
     ADVANCE_TAX_FBR = '1300'
     ACCOUNTS_PAYABLE = '2100'
     OWNER_EQUITY = '3000'
+    # One-off stock cut-overs (RESET-) correct earlier months: they go to equity, never the income statement.
+    STOCK_CUTOVER = '3900'
     SALES_REVENUE = '4000'
     COST_OF_GOODS_SOLD = '5000'
     INVENTORY_ADJUSTMENTS = '5100'

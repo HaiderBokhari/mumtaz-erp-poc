@@ -151,7 +151,8 @@ target or upload their own target sheet for chosen months; rows are matched to D
 **Stock cut-over, 23 Dec 2026 (team request, 24 Dec):** `client_updates._stock_reset` posted one
 `ADJUSTMENT` per SKU (reference `RESET-20261223`, dated 23 Dec 23:59) bringing Sargodha HQ to Hamza's
 23 Dec closing on hand and the adjusted godown `SGD-ADJ` to 0, valued at cost in one journal (inventory
-→ 5100 inventory adjustments). Reason: the Sale File wasn't saved daily Oct–22 Dec and `SGD-ADJ` held
+→ 3900 "Stock cut-over (earlier months)", an **equity** account: owner, 31 Dec 2026 — a cut-over corrects
+earlier months and must never show on the income statement or the owner P&L; any future RESET- goes there too). Reason: the Sale File wasn't saved daily Oct–22 Dec and `SGD-ADJ` held
 the whole BIZOM-vs-actual history. Kamran's Madam pending stays a memo on his godown sheet until its
 signs and the Velo figures are confirmed. It runs once (skips if the reference exists); balances go by
 each entry's business day (ACT-/GDN- references carry it), not by when it was saved.

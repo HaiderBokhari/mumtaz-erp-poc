@@ -41,6 +41,16 @@ from django.db import transaction
 from django.utils import timezone
 
 from accounting.models import AccountGroup, ChartOfAccount, JournalEntry, Party
+
+
+def cutover_account():
+    """Equity account for stock cut-overs (RESET-): they correct earlier months, so they never touch the
+    income statement (owner, 31 Dec 2026)."""
+    acc, _ = ChartOfAccount.objects.get_or_create(
+        code=ChartOfAccount.STOCK_CUTOVER, defaults={
+            'name': 'Stock cut-over (earlier months)', 'account_type': ChartOfAccount.TYPE_EQUITY,
+            'group': AccountGroup.objects.filter(accounts__account_type=ChartOfAccount.TYPE_EQUITY).first()})
+    return acc
 from catalog.models import Channel
 from distribution.models import ActualSale, SalesTarget
 from hr.models import Employee
@@ -585,7 +595,7 @@ class UpdateApplier:
             moved[wh.code] = moved.get(wh.code, Decimal('0')) + delta
         value = value.quantize(Decimal('0.01'))
         if value:
-            inv, adjust = ChartOfAccount.INVENTORY, ChartOfAccount.INVENTORY_ADJUSTMENTS
+            inv, adjust = ChartOfAccount.INVENTORY, cutover_account()
             lines = ([{'account': inv, 'debit': value}, {'account': adjust, 'credit': value}] if value > 0
                      else [{'account': adjust, 'debit': -value}, {'account': inv, 'credit': -value}])
             JournalEntry.create_posted(source=JournalEntry.SOURCE_STOCK_ADJUSTMENT, date=day, reference=reference,

@@ -337,9 +337,9 @@ def money_tab(start, end, prev_start, prev_end):
                         'per_m': round(profit / v['m'], 2) if v['m'] else 0})
     ch_rows.sort(key=lambda r: -r['m'])
 
-    # Profit and loss from the ledger, with the 23 Dec stock cut-over (RESET-) on a line of its own.
+    # Profit and loss from the ledger. Stock cut-overs (RESET-) sit in equity, not here.
     lines = JournalLine.objects.filter(entry__date__range=(start, end))
-    pl = {'revenue': 0.0, 'cogs': 0.0, 'stock_adjustments': 0.0, 'stock_cutover': 0.0, 'expenses': 0.0}
+    pl = {'revenue': 0.0, 'cogs': 0.0, 'stock_adjustments': 0.0, 'expenses': 0.0}
     heads = defaultdict(float)
     for r in lines.filter(account__account_type__in=[ChartOfAccount.TYPE_INCOME, ChartOfAccount.TYPE_EXPENSE]).values(
             'account__code', 'account__name', 'account__account_type', 'entry__reference').annotate(
@@ -350,15 +350,13 @@ def money_tab(start, end, prev_start, prev_end):
         elif code == ChartOfAccount.COST_OF_GOODS_SOLD:
             pl['cogs'] += debit - credit
         elif code == ChartOfAccount.INVENTORY_ADJUSTMENTS:
-            key = 'stock_cutover' if (r['entry__reference'] or '').startswith('RESET-') else 'stock_adjustments'
-            pl[key] += debit - credit
+            pl['stock_adjustments'] += debit - credit
         else:
             pl['expenses'] += debit - credit
             heads[r['account__name']] += debit - credit
     pl = {k: round(v, 2) for k, v in pl.items()}
     pl['gross_profit'] = round(pl['revenue'] - pl['cogs'], 2)
-    pl['net_before_cutover'] = round(pl['gross_profit'] - pl['expenses'] - pl['stock_adjustments'], 2)
-    pl['net_profit'] = round(pl['net_before_cutover'] - pl['stock_cutover'], 2)
+    pl['net_profit'] = round(pl['gross_profit'] - pl['expenses'] - pl['stock_adjustments'], 2)
     expense_rows = sorted(({'head': k, 'amount': round(v, 2)} for k, v in heads.items() if v), key=lambda r: -r['amount'])
 
     cash = defaultdict(lambda: defaultdict(float))
@@ -378,9 +376,6 @@ def money_tab(start, end, prev_start, prev_end):
         notes.append('No Sale File for this period, so there are no sales or cost of goods: profit shows expenses only.')
     if not expense_rows:
         notes.append('No expenses entered for this period, so net profit is higher than the real figure.')
-    if pl['stock_cutover']:
-        notes.append('The 23 Dec stock cut-over (bringing the books to the physical closing, team request) is a '
-                     'one-time correction of earlier months, shown on its own line.')
     notes.append('Market credit is what DRs gave on credit in the period (from the cash slips); the outstanding '
                  'list by shop is awaited.')
     return {'pl': pl, 'expenses': expense_rows, 'by_sku': by_sku, 'by_channel': ch_rows, 'dr_cash': cash_rows,
