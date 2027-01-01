@@ -245,3 +245,31 @@ class PTCTradeDiscount(models.Model):
 
     def __str__(self):
         return f'Trade discount {self.invoice_no} Rs {self.amount}'
+
+
+class PTCInvoiceRecord(models.Model):
+    """
+    A PTC tax invoice kept as a record only (owner, 1 Jan 2027): Kamran's scans of Oct-Dec 2026,
+    typed line by line. Nothing is posted from it (no stock, no PTC balance, no journal): Oct-22 Dec
+    purchases are already covered by the 23 Dec stock cut-over, and from 23 Dec PTC receiving comes
+    in through the Godown Sheet. It is there to check against SAP and see what PTC billed.
+    Lines: [[description, PTC brand code, quantity TH, rate per TH, amount], ...].
+    """
+
+    invoice_no = models.CharField(max_length=40, unique=True)
+    date = models.DateField(db_index=True)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3, help_text='TH (= M)')
+    amount = models.DecimalField(max_digits=16, decimal_places=2, help_text='Price to distributor')
+    advance_tax = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    trade_incentive = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    net_receivable = models.DecimalField(max_digits=16, decimal_places=2)
+    fbr_invoice_no = models.CharField(max_length=40, blank=True)
+    lines = models.JSONField(default=list)
+    source = models.CharField(max_length=200, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['date', 'invoice_no']
+
+    def __str__(self):
+        return f'PTC invoice {self.invoice_no} ({self.date})'

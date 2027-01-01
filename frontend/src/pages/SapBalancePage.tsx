@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react'
+import { FormEvent, Fragment, useEffect, useState } from 'react'
 import api from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import ExcelButton from '../components/ExcelButton'
@@ -6,11 +6,16 @@ import ExcelButton from '../components/ExcelButton'
 interface Row { date: string; online: string; other: string; invoice: string; balance: string; seeded: boolean }
 interface Payment { id: number; date: string; amount: string; reference: string; bank: string; note: string; by: string }
 interface Invoice { date: string; document: string; invoice_no: string; kind: string; invoice: string; other: string }
+interface RecordLine { description: string; code: string; quantity: number; rate: number; amount: number }
+interface InvoiceRecord {
+  invoice_no: string; date: string; quantity: string; amount: string; advance_tax: string; trade_incentive: string
+  net_receivable: string; fbr_invoice_no: string; status: string; lines: RecordLine[]
+}
 interface Discount { id: number; date: string; invoice_no: string; amount: string; note: string; by: string }
 interface Sheet {
   month: string; opening: string; rows: Row[]
   totals: { online: string; other: string; invoice: string }; closing: string
-  payments: Payment[]; invoices: Invoice[]; discounts: Discount[]; balance_now: string; opening_set: boolean
+  payments: Payment[]; invoices: Invoice[]; discounts: Discount[]; invoice_records?: InvoiceRecord[]; balance_now: string; opening_set: boolean
 }
 
 const n = (v: string | number | undefined) => Number(v || 0)
@@ -50,6 +55,7 @@ export default function SapBalancePage() {
   const [disc, setDisc] = useState({ date: today(), invoice_no: '', amount: '', note: '' })
   const [showDisc, setShowDisc] = useState(false)
   const [showOpening, setShowOpening] = useState(false)
+  const [openRecord, setOpenRecord] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -178,7 +184,7 @@ export default function SapBalancePage() {
       </form>}
 
       <div className="flex items-center gap-1 no-print">
-        {([['daily', 'Daily SAP balance'], ['payments', `Payments (${sheet.payments.length})`], ['invoices', `PTC invoices (${sheet.invoices.length})`]] as const).map(([k, label]) => (
+        {([['daily', 'Daily SAP balance'], ['payments', `Payments (${sheet.payments.length})`], ['invoices', `PTC invoices (${Math.max(sheet.invoices.length, sheet.invoice_records?.length ?? 0)})`]] as const).map(([k, label]) => (
           <button key={k} onClick={() => setTab(k)}
             className={`px-3 py-1.5 rounded-lg text-sm ${tab === k ? 'bg-brand-600 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>
             {label}
@@ -321,10 +327,75 @@ export default function SapBalancePage() {
                 </tr>
               ))}
               {!sheet.invoices.length && (
-                <tr><td colSpan={6} className="text-slate-500">No PTC invoices in {monthName}.</td></tr>
+                <tr><td colSpan={6} className="text-slate-500">No PTC invoices in the books for {monthName}.</td></tr>
               )}
             </tbody>
           </table>
+          {!!sheet.invoice_records?.length && (
+            <div className="mt-4">
+              <div className="px-3 pt-2 text-sm font-semibold">PTC invoices as billed (from the scans)</div>
+              <div className="px-3 pb-2 text-xs text-slate-500">
+                A record to check against SAP. Invoices before 23 Dec are not posted to stock or the PTC balance: the 23 Dec
+                stock cut-over already covers those months. From 23 Dec, PTC stock comes in through the Godown Sheet.
+                Click an invoice to see its lines.
+              </div>
+              <table className="data-table text-sm">
+                <thead>
+                  <tr><th>Date</th><th>PTC invoice no.</th><th className="text-right">Qty (M)</th><th className="text-right">Invoice amount</th>
+                    <th className="text-right">Advance tax</th><th className="text-right">Trade incentive</th>
+                    <th className="text-right">Net receivable</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                  {sheet.invoice_records.map((r) => (
+                    <Fragment key={r.invoice_no}>
+                      <tr className="cursor-pointer hover:bg-slate-50"
+                        onClick={() => setOpenRecord(openRecord === r.invoice_no ? '' : r.invoice_no)}>
+                        <td className="whitespace-nowrap">{r.date}</td>
+                        <td className="text-brand-700 underline">{r.invoice_no}</td>
+                        <td className="text-right">{n(r.quantity).toLocaleString('en-PK', { maximumFractionDigits: 3 })}</td>
+                        <td className="text-right">{money(n(r.amount))}</td>
+                        <td className="text-right">{cell(n(r.advance_tax))}</td>
+                        <td className="text-right">{cell(n(r.trade_incentive))}</td>
+                        <td className="text-right">{money(n(r.net_receivable))}</td>
+                        <td className="text-xs text-slate-600">{r.status}</td>
+                      </tr>
+                      {openRecord === r.invoice_no && (
+                        <tr className="bg-slate-50">
+                          <td colSpan={8}>
+                            <table className="text-xs w-full">
+                              <thead><tr className="text-slate-500">
+                                <th className="text-left">PTC code</th><th className="text-left">Description</th>
+                                <th className="text-right">Qty (M)</th><th className="text-right">Rate per M</th><th className="text-right">Amount</th>
+                              </tr></thead>
+                              <tbody>
+                                {r.lines.map((l, k) => (
+                                  <tr key={k}><td>{l.code}</td><td>{l.description}</td>
+                                    <td className="text-right">{l.quantity}</td><td className="text-right">{money(l.rate)}</td>
+                                    <td className="text-right">{money(l.amount)}</td></tr>
+                                ))}
+                              </tbody>
+                            </table>
+                            {r.fbr_invoice_no && <div className="text-xs text-slate-500 mt-1">FBR invoice {r.fbr_invoice_no}</div>}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-50 font-semibold">
+                    <td className="py-2 px-3" colSpan={2}>Total ({sheet.invoice_records.length})</td>
+                    <td className="text-right px-3">{sheet.invoice_records.reduce((a, r) => a + n(r.quantity), 0).toLocaleString('en-PK', { maximumFractionDigits: 3 })}</td>
+                    <td className="text-right px-3">{money(sheet.invoice_records.reduce((a, r) => a + n(r.amount), 0))}</td>
+                    <td className="text-right px-3">{money(sheet.invoice_records.reduce((a, r) => a + n(r.advance_tax), 0))}</td>
+                    <td className="text-right px-3">{money(sheet.invoice_records.reduce((a, r) => a + n(r.trade_incentive), 0))}</td>
+                    <td className="text-right px-3">{money(sheet.invoice_records.reduce((a, r) => a + n(r.net_receivable), 0))}</td>
+                    <td />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
           {sheet.discounts.length > 0 && (
             <table className="data-table text-sm mt-4">
               <thead>

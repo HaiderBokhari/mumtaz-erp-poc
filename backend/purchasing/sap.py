@@ -32,6 +32,8 @@ D0 = Decimal('0')
 REF = 'SAP-'
 OPENING_REF = 'SAP-OPENING'
 TD_REF = 'TD-'
+# PTC receiving comes in through Kamran's Godown Sheet from the 23 Dec 2026 stock cut-over.
+GODOWN_FROM = datetime.date(2026, 12, 23)
 
 
 def ptc_party():
@@ -140,13 +142,33 @@ def month_sheet(year, month):
         invoices.append({'date': d.isoformat(), 'document': ref, 'invoice_no': invoice_no, 'kind': kind,
                          'invoice': str(v['credit']), 'other': str(v['debit'])})
 
+    # Invoices as PTC billed them, kept as a record only (owner, 1 Jan 2027; PTCInvoiceRecord).
+    from .models import PTCInvoiceRecord
+    posted = dict(PurchaseOrder.objects.exclude(ptc_reference_number='')
+                  .values_list('ptc_reference_number', 'po_number'))
+    records = []
+    for r in PTCInvoiceRecord.objects.filter(date__gte=start, date__lte=end):
+        if r.invoice_no in posted:
+            status = f'In the books ({posted[r.invoice_no]})'
+        elif r.date >= GODOWN_FROM:
+            status = 'In the books via Godown Sheet'
+        else:
+            status = 'Record only (before the 23 Dec cut-over)'
+        records.append({
+            'invoice_no': r.invoice_no, 'date': r.date.isoformat(), 'quantity': str(r.quantity),
+            'amount': str(r.amount), 'advance_tax': str(r.advance_tax), 'trade_incentive': str(r.trade_incentive),
+            'net_receivable': str(r.net_receivable), 'fbr_invoice_no': r.fbr_invoice_no, 'status': status,
+            'lines': [{'description': d, 'code': c, 'quantity': q, 'rate': rate, 'amount': a}
+                      for d, c, q, rate, a in r.lines],
+        })
+
     online_all, other_all, invoice_all = _split(_lines(party))
     today_balance = online_all + other_all - invoice_all
     has_opening = JournalLine.objects.filter(party=party, entry__reference=OPENING_REF).exists()
     return {
         'month': f'{year:04d}-{month:02d}', 'opening': str(opening), 'rows': rows,
         'totals': {k: str(v) for k, v in totals.items()}, 'closing': str(balance),
-        'payments': payments, 'invoices': invoices, 'discounts': discounts,
+        'payments': payments, 'invoices': invoices, 'discounts': discounts, 'invoice_records': records,
         'balance_now': str(today_balance), 'opening_set': has_opening,
     }
 

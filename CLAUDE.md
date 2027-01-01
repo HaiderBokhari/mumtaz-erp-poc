@@ -141,7 +141,7 @@ cost / channel rates (by date, non-filer and filer) / DR commission for any SKU.
 Owner dashboard tabs (Mueed, 29 Dec 2026): Overview / Sales / DRs / Outlets / Money / Stock, owner only
 (`reports/owner.py`, `/api/reports/owner/<tab>/`, same ?month= / ?date= as the dashboard; a day compares with the same
 weekday a week before, a month with the same days of last month). Channel / filer / outlet figures come from BIZOM;
-each tab lists its data gaps in `notes`. Money shows the 23 Dec cut-over (RESET-) on its own line.
+each tab lists its data gaps in `notes`. The 23 Dec cut-over (RESET-) is equity, never shown in Money.
 Team self-service (30 Dec 2026): **DR Targets** page (`/targets`, `distribution/targets.py`) — type a DR's month
 target or upload their own target sheet for chosen months; rows are matched to DRs (remembered names in
 `DRNameAlias`, name / first word, FSO to split ties), 0 targets skipped, unclear rows held for a pick. Expense register
@@ -154,7 +154,10 @@ target or upload their own target sheet for chosen months; rows are matched to D
 → 3900 "Stock cut-over (earlier months)", an **equity** account: owner, 31 Dec 2026 — a cut-over corrects
 earlier months and must never show on the income statement or the owner P&L; any future RESET- goes there too). Reason: the Sale File wasn't saved daily Oct–22 Dec and `SGD-ADJ` held
 the whole BIZOM-vs-actual history. Kamran's Madam pending stays a memo on his godown sheet until its
-signs and the Velo figures are confirmed. It runs once (skips if the reference exists); balances go by
+signs and the Velo figures are confirmed. PTC invoices Oct–Dec 2026 (Kamran's scans, 1 Jan 2027) are a **record only**
+(`purchasing.PTCInvoiceRecord`, owner's choice): loaded by `apply_client_updates` (`ptc_invoice_register`),
+listed on SAP Balance → PTC invoices, never posted (the cut-over covers Oct–22 Dec; from 23 Dec the Godown
+Sheet posts PTC receiving). It runs once (skips if the reference exists); balances go by
 each entry's business day (ACT-/GDN- references carry it), not by when it was saved.
 
 ## What's fully built vs. stubbed

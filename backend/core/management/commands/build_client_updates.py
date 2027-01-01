@@ -54,6 +54,12 @@ class Command(BaseCommand):
             {'month': spec['month'], 'rows': read_expenses(os.path.join(opts['source'], spec['file']), spec.get('sheet'))}
             for spec in manual.get('expenses', [])
         ]
+        # PTC invoices typed from the scans, record only (owner, 1 Jan 2027); files sit next to the manual.
+        updates['ptc_invoice_register'] = []
+        for spec in manual.get('ptc_invoice_register', []):
+            with open(os.path.join(os.path.dirname(os.path.abspath(opts['manual'])), spec['file']), encoding='utf-8') as fh:
+                data = json.load(fh)
+            updates['ptc_invoice_register'] += [{**inv, 'source': data.get('_source', '')} for inv in data['invoices']]
         if opts.get('bundle'):
             with gzip.open(opts['bundle'], 'rt', encoding='utf-8') as fh:
                 bundle = json.load(fh)

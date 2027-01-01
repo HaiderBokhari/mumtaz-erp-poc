@@ -205,8 +205,32 @@ class UpdateApplier:
         self._stock_reset()
         self._targets()
         self._expenses()
+        self._ptc_invoice_register()
         self.log('Client updates applied.')
         return self.result
+
+    def _ptc_invoice_register(self):
+        """
+        PTC invoices kept as a record only (owner, 1 Jan 2027): see purchasing.PTCInvoiceRecord.
+        Keyed by invoice number, so applying twice changes nothing. Posts nothing.
+        """
+        from purchasing.models import PTCInvoiceRecord
+        specs = self.u.get('ptc_invoice_register') or []
+        made = updated = 0
+        for inv in specs:
+            _obj, created = PTCInvoiceRecord.objects.update_or_create(invoice_no=inv['no'], defaults={
+                'date': datetime.date.fromisoformat(inv['date']),
+                'quantity': Decimal(str(inv['qty'])), 'amount': Decimal(str(inv['amount'])),
+                'advance_tax': Decimal(str(inv.get('ait', 0))),
+                'trade_incentive': Decimal(str(inv.get('trade_incentive', 0))),
+                'net_receivable': Decimal(str(inv['net'])), 'fbr_invoice_no': inv.get('fbr_no', ''),
+                'lines': inv['lines'], 'source': inv.get('source', '')[:200],
+            })
+            made += created
+            updated += not created
+        if specs:
+            self.log(f'PTC invoice register (record only): {made} added, {updated} refreshed')
+        self.result['ptc_invoice_register'] = made
 
     def _dr(self, code):
         return User.objects.select_related('profile').filter(profile__dr_code=code).first()
