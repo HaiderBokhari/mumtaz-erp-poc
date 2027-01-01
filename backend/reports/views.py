@@ -12,7 +12,8 @@ from rest_framework.views import APIView
 from accounting.models import ChartOfAccount, Party, PartyBalance
 from distribution.models import ActualSale, DRSettlement, SalesOrder, SalesOrderLine
 from purchasing.models import PurchaseOrder
-from warehouses.models import SafetyStockLevel, StockLevel
+from catalog.models import SKU
+from warehouses.models import StockLevel, Warehouse
 
 from accounts.ptc_view import is_ptc_view
 
@@ -156,16 +157,22 @@ class DashboardView(APIView):
             total=_money_sum('balance'))['total']
 
         # Mueed (29 Dec 2026): the low stock card opens a list of which products are low.
+        # Low = under STOCK_DAYS (5) days of the average day's sale at Sargodha HQ (owner, 1 Jan 2027).
+        from .owner import STOCK_DAYS, average_day
+        avg, _days = average_day(timezone.localdate())
         low_stock = []
-        for level in SafetyStockLevel.objects.select_related('warehouse', 'sku'):
-            on_hand = level.current_quantity
-            if on_hand < level.minimum_quantity:
-                per_day = level.minimum_quantity / 3  # the minimum is ~3 days of actual sale
+        hq = Warehouse.objects.filter(is_head_office=True).first()
+        levels = dict(StockLevel.objects.filter(warehouse=hq).values_list('sku_id', 'quantity')) if hq else {}
+        for sku in SKU.objects.filter(id__in=[k for k, v in avg.items() if v > 0]):
+            per_day = Decimal(str(avg[sku.id]))
+            minimum = (per_day * STOCK_DAYS).quantize(Decimal('0.001'))
+            on_hand = levels.get(sku.id, D0)
+            if on_hand < minimum:
                 low_stock.append({
-                    'sku': level.sku.name, 'code': level.sku.code, 'category': level.sku.category,
-                    'warehouse': level.warehouse.name, 'on_hand': on_hand, 'minimum': level.minimum_quantity,
-                    'short': level.minimum_quantity - on_hand,
-                    'days_left': round(_f(max(on_hand, D0) / per_day), 1) if per_day else None,
+                    'sku': sku.name, 'code': sku.code, 'category': sku.category,
+                    'warehouse': hq.name, 'on_hand': on_hand, 'minimum': minimum,
+                    'short': minimum - on_hand,
+                    'days_left': round(_f(max(on_hand, D0) / per_day), 1),
                 })
         low_stock.sort(key=lambda r: (r['days_left'] is None, r['days_left'] or 0))
         low_stock_count = len(low_stock)

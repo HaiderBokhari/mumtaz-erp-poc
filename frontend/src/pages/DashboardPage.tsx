@@ -136,7 +136,7 @@ export default function DashboardPage() {
           label="Low stock alerts"
           value={formatNumber(data.low_stock_alerts)}
           tone={data.low_stock_alerts > 0 ? 'warning' : 'good'}
-          hint={data.low_stock_alerts > 0 ? 'Below 3 days of sale · click to see which' : 'Below 3 days of actual sales'}
+          hint={data.low_stock_alerts > 0 ? 'Below 5 days of sale · click to see which' : 'Below 5 days of actual sales'}
           onClick={data.low_stock_alerts > 0 ? () => setShowLow((v) => !v) : undefined}
           active={showLow}
         />

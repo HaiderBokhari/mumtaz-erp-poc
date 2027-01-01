@@ -21,7 +21,7 @@ from accounting.models import ChartOfAccount, JournalLine
 from catalog.models import SKU
 from distribution.models import ActualSale, DRSettlement, SalesOrder, SalesOrderLine, SalesTarget, Shop
 from purchasing.models import PurchaseOrder
-from warehouses.models import SafetyStockLevel, StockLedgerEntry, StockLevel, Warehouse
+from warehouses.models import StockLedgerEntry, StockLevel, Warehouse
 
 D0 = Decimal('0')
 CHANNELS = [
@@ -384,6 +384,19 @@ def money_tab(start, end, prev_start, prev_end):
 
 # --------------------------------------------------------------------------------------------- Stock
 
+# Days of stock to keep (owner, 1 Jan 2027: 5 days for now, change if Mueed asks). Low stock = on hand below
+# this many days of the average day's sale (last 30 days of Sale File), on the dashboard and the Stock tab.
+STOCK_DAYS = 5
+
+
+def average_day(to):
+    """({sku_id: M per day}, days with sales) over the 30 days to `to`, per day that had a Sale File."""
+    since = to - datetime.timedelta(days=29)
+    days_with_sales = ActualSale.objects.filter(date__range=(since, to)).values('date').distinct().count() or 1
+    sold30 = {r['sku_id']: _f(r['m']) for r in _actual(since, to).values('sku_id').annotate(m=_sum('quantity_m'))}
+    return {k: v / days_with_sales for k, v in sold30.items()}, days_with_sales
+
+
 def stock_tab(start, end, prev_start, prev_end):
     skus = {s.id: s for s in SKU.objects.select_related('brand')}
     hq = Warehouse.objects.filter(code=HQ_CODE).first()
@@ -395,29 +408,26 @@ def stock_tab(start, end, prev_start, prev_end):
         target[lvl['sku_id']] += _f(lvl['quantity'])
 
     # Average day = sale over the last 30 days of Sale File, per day that had sales.
-    to = end
-    since = to - datetime.timedelta(days=29)
-    days_with_sales = ActualSale.objects.filter(date__range=(since, to)).values('date').distinct().count() or 1
-    sold30 = {r['sku_id']: _f(r['m']) for r in _actual(since, to).values('sku_id').annotate(m=_sum('quantity_m'))}
-    minimum = {s['sku_id']: _f(s['minimum_quantity']) for s in SafetyStockLevel.objects.filter(warehouse=hq).values('sku_id', 'minimum_quantity')} if hq else {}
+    avg, days_with_sales = average_day(end)
+    minimum = {sku_id: per_day * STOCK_DAYS for sku_id, per_day in avg.items() if per_day > 0}
 
     received = {r['sku_id']: _f(r['m']) for r in StockLedgerEntry.objects.filter(
         entry_type=StockLedgerEntry.PURCHASE_IN, created_at__date__range=(start, end)).values('sku_id').annotate(m=_sum('quantity_change'))}
     sold = {r['sku_id']: _f(r['m']) for r in _actual(start, end).values('sku_id').annotate(m=_sum('quantity_m'))}
 
     rows = []
-    for sku_id in set(on_hand) | set(sold30) | set(received) | set(sold) | set(adjusted):
+    for sku_id in set(on_hand) | set(avg) | set(received) | set(sold) | set(adjusted):
         sku = skus.get(sku_id)
         if sku is None:
             continue
-        per_day = sold30.get(sku_id, 0.0) / days_with_sales
+        per_day = avg.get(sku_id, 0.0)
         qty = on_hand.get(sku_id, 0.0)
         if not any([qty, per_day, received.get(sku_id), sold.get(sku_id), adjusted.get(sku_id)]):
             continue
         rows.append({
             'name': sku.name, 'category': sku.category, 'on_hand': round(qty, 3), 'adjusted': round(adjusted.get(sku_id, 0.0), 3),
             'per_day': round(per_day, 3), 'days': (round(qty / per_day, 1) if qty > 0 else 0) if per_day > 0 else None,  # out of (or below) stock = 0 days
-            'minimum': minimum.get(sku_id), 'low': sku_id in minimum and qty < minimum[sku_id],
+            'minimum': round(minimum[sku_id], 3) if sku_id in minimum else None, 'low': sku_id in minimum and qty < minimum[sku_id],
             'received': round(received.get(sku_id, 0.0), 3), 'sold': round(sold.get(sku_id, 0.0), 3),
             'value': round(qty * float(sku.current_cost_price or 0), 2),
         })
@@ -433,7 +443,8 @@ def stock_tab(start, end, prev_start, prev_end):
     expiry.sort(key=lambda r: r['expiry'])
 
     seeded = PurchaseOrder.objects.filter(order_date__range=(start, end), notes__icontains='seeded').count()
-    notes = [f'Days of stock = Sargodha HQ on hand ÷ average day over the last 30 days of Sale File ({days_with_sales} days with sales).',
+    notes = [f'Days of stock = Sargodha HQ on hand ÷ average day over the last 30 days of Sale File ({days_with_sales} days with sales). '
+             f'Low = under {STOCK_DAYS} days of stock.',
              'On hand is as of now, whatever the period.']
     if seeded:
         notes.append(f'{seeded} PTC order(s) in this period are seeded (weekly estimates), not real SAP invoices.')

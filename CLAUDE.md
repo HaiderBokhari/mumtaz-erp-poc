@@ -141,7 +141,8 @@ cost / channel rates (by date, non-filer and filer) / DR commission for any SKU.
 Owner dashboard tabs (Mueed, 29 Dec 2026): Overview / Sales / DRs / Outlets / Money / Stock, owner only
 (`reports/owner.py`, `/api/reports/owner/<tab>/`, same ?month= / ?date= as the dashboard; a day compares with the same
 weekday a week before, a month with the same days of last month). Channel / filer / outlet figures come from BIZOM;
-each tab lists its data gaps in `notes`. The 23 Dec cut-over (RESET-) is equity, never shown in Money.
+each tab lists its data gaps in `notes`. Days of stock to keep = 5 (owner, 1 Jan 2027; `reports/owner.py::STOCK_DAYS`):
+low stock on the dashboard card and the Stock tab = under 5 days of the last-30-days average day of Sale File. The 23 Dec cut-over (RESET-) is equity, never shown in Money.
 Team self-service (30 Dec 2026): **DR Targets** page (`/targets`, `distribution/targets.py`) — type a DR's month
 target or upload their own target sheet for chosen months; rows are matched to DRs (remembered names in
 `DRNameAlias`, name / first word, FSO to split ties), 0 targets skipped, unclear rows held for a pick. Expense register
