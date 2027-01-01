@@ -159,6 +159,16 @@ export interface SalesOrder {
   total_value: string
 }
 
+export interface PartyPeriod {
+  id: number
+  name: string
+  party_type: Party['party_type']
+  opening: string
+  debit: string
+  credit: string
+  closing: string
+}
+
 export interface Party {
   id: number
   name: string

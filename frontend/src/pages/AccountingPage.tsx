@@ -3,7 +3,7 @@ import api from '../api/client'
 import ExpenseUpload from '../components/ExpenseUpload'
 import type {
   AgedRow, BalanceSheet, CashflowStatement, ChartOfAccount, IncomeStatement,
-  Paginated, Party, PartyLedger, Voucher, Warehouse,
+  Paginated, Party, PartyLedger, PartyPeriod, Voucher, Warehouse,
 } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { formatMoney } from '../utils/format'
@@ -71,23 +71,28 @@ export default function AccountingPage() {
 // -- Parties & Ledgers -----------------------------------------------------
 
 function PartiesTab() {
-  const [parties, setParties] = useState<Party[]>([])
+  const [parties, setParties] = useState<PartyPeriod[]>([])
+  const [search, setSearch] = useState('')
+  const [movedOnly, setMovedOnly] = useState(false)
   const [aged, setAged] = useState<{ receivables: AgedRow[]; payables: AgedRow[] } | null>(null)
-  const [selected, setSelected] = useState<Party | null>(null)
+  const [selected, setSelected] = useState<{ id: number } | null>(null)
   const [ledger, setLedger] = useState<PartyLedger | null>(null)
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
 
   useEffect(() => {
-    api.get<Paginated<Party> | Party[]>('accounting/parties/', { params: { page_size: 500 } })
-      .then((res) => setParties(Array.isArray(res.data) ? res.data : res.data.results))
+    api.get<PartyPeriod[]>('accounting/parties/period/', { params: { date_from: dateFrom || undefined, date_to: dateTo || undefined } })
+      .then((res) => setParties(res.data))
+  }, [dateFrom, dateTo])
+
+  useEffect(() => {
     Promise.all([
       api.get<AgedRow[]>('accounting/parties/aged_receivables/'),
       api.get<AgedRow[]>('accounting/parties/aged_payables/'),
     ]).then(([r, p]) => setAged({ receivables: r.data, payables: p.data }))
   }, [])
 
-  async function openLedger(party: Party) {
+  async function openLedger(party: { id: number }) {
     setSelected(party)
     const res = await api.get<PartyLedger>(`accounting/parties/${party.id}/ledger/`, {
       params: { date_from: dateFrom || undefined, date_to: dateTo || undefined },
@@ -99,6 +104,9 @@ function PartiesTab() {
     if (selected) openLedger(selected)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateFrom, dateTo])
+
+  const q = search.trim().toLowerCase()
+  const shown = parties.filter((p) => (!q || p.name.toLowerCase().includes(q)) && (!movedOnly || Number(p.debit) || Number(p.credit)))
 
   if (selected && ledger) {
     return (
@@ -112,10 +120,7 @@ function PartiesTab() {
           <h2 className="font-medium">{ledger.party.name}</h2>
           <p className="text-xs text-slate-500">{ledger.party.party_type} &middot; Balance: Rs {formatMoney(ledger.party.balance)}</p>
         </div>
-        <div className="flex gap-3 no-print">
-          <input className="input max-w-xs" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
-          <input className="input max-w-xs" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
-        </div>
+        <DateRange from={dateFrom} to={dateTo} setFrom={setDateFrom} setTo={setDateTo} />
         <div className="card overflow-x-auto">
           <table className="data-table">
             <thead>
@@ -149,25 +154,47 @@ function PartiesTab() {
           <AgedCard title="Aged Payables" rows={aged.payables} />
         </div>
       )}
+      <div className="flex flex-wrap items-center gap-3 no-print">
+        <DateRange from={dateFrom} to={dateTo} setFrom={setDateFrom} setTo={setDateTo} />
+        <input className="input max-w-xs" placeholder="Search party" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <label className="text-sm text-slate-600 flex items-center gap-1.5">
+          <input type="checkbox" checked={movedOnly} onChange={(e) => setMovedOnly(e.target.checked)} /> Only parties with entries in these dates
+        </label>
+      </div>
       <div className="card overflow-x-auto">
         <table className="data-table">
           <thead>
-            <tr><th>Name</th><th>Type</th><th className="text-right">Balance</th><th></th></tr>
+            <tr><th>Name</th><th>Type</th><th className="text-right">Opening</th><th className="text-right">Debit</th>
+              <th className="text-right">Credit</th><th className="text-right">Closing</th><th></th></tr>
           </thead>
           <tbody>
-            {parties.map((p) => (
+            {shown.map((p) => (
               <tr key={p.id}>
                 <td>{p.name}</td>
                 <td><span className="badge bg-slate-100 text-slate-600">{p.party_type}</span></td>
-                <td className="text-right font-medium">Rs {formatMoney(p.balance)}</td>
+                <td className="text-right">Rs {formatMoney(p.opening)}</td>
+                <td className="text-right">{Number(p.debit) ? `Rs ${formatMoney(p.debit)}` : ''}</td>
+                <td className="text-right">{Number(p.credit) ? `Rs ${formatMoney(p.credit)}` : ''}</td>
+                <td className="text-right font-medium">Rs {formatMoney(p.closing)}</td>
                 <td className="text-right">
                   <button className="btn-secondary no-print" onClick={() => openLedger(p)}>View ledger</button>
                 </td>
               </tr>
             ))}
+            {!shown.length && <tr><td colSpan={7} className="text-slate-400">No parties match.</td></tr>}
           </tbody>
         </table>
       </div>
+    </div>
+  )
+}
+
+function DateRange({ from, to, setFrom, setTo }: { from: string; to: string; setFrom: (v: string) => void; setTo: (v: string) => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 no-print text-sm text-slate-600">
+      From <input className="input w-40" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+      to <input className="input w-40" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+      {(from || to) && <button className="btn-secondary" onClick={() => { setFrom(''); setTo('') }}>All dates</button>}
     </div>
   )
 }

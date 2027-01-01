@@ -135,6 +135,30 @@ class PartyViewSet(viewsets.ModelViewSet):
         })
 
     @action(detail=False, methods=['get'])
+    def period(self, request):
+        """Every party's opening, debit, credit and closing for a date range (owner request, 31 Dec 2026:
+        date filter on Parties & Ledgers). No dates = all time."""
+        date_from = request.query_params.get('date_from') or None
+        date_to = request.query_params.get('date_to') or None
+        lines = JournalLine.objects.filter(party__isnull=False)
+        if date_to:
+            lines = lines.filter(entry__date__lte=date_to)
+        before = Q(entry__date__lt=date_from) if date_from else Q(pk__in=[])
+        totals = {r['party_id']: r for r in lines.values('party_id').annotate(
+            od=Sum('debit', filter=before), oc=Sum('credit', filter=before),
+            d=Sum('debit', filter=~before), c=Sum('credit', filter=~before))}
+        zero = Decimal('0')
+        out = []
+        for party in Party.objects.order_by('name'):
+            t = totals.get(party.id, {})
+            sign = -1 if party.party_type == Party.SUPPLIER else 1
+            opening = sign * ((t.get('od') or zero) - (t.get('oc') or zero))
+            debit, credit = t.get('d') or zero, t.get('c') or zero
+            out.append({'id': party.id, 'name': party.name, 'party_type': party.party_type, 'opening': opening,
+                        'debit': debit, 'credit': credit, 'closing': opening + sign * (debit - credit)})
+        return Response(out)
+
+    @action(detail=False, methods=['get'])
     def aged_receivables(self, request):
         """Aged receivables — mandatory per questionnaire #3."""
         rows = [
