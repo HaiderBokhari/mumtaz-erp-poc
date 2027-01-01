@@ -511,8 +511,14 @@ class UpdateApplier:
         """Hamza's closing on hand for a day ({date, values: {column ref: M}}); the Closing DSR restarts from it."""
         from warehouses.godown import resolve_dsr_column, save_dsr_on_hand
 
+        from warehouses.models import DSROnHand
+
         for spec in self.u.get('dsr_on_hand', []):
             day = datetime.date.fromisoformat(spec['date'])
+            if DSROnHand.objects.filter(date=day).exists():
+                # Fill only (1 Jan 2027): Hamza's own figures for the day are never overwritten.
+                self.log(f'Closing on hand {day}: already there, left as is')
+                continue
             values, missing = {}, []
             for ref, qty in spec['values'].items():
                 key = resolve_dsr_column(ref)
@@ -529,6 +535,7 @@ class UpdateApplier:
         """Memo lines on Kamran's godown sheet ({date, kind, values: {column: M}}), e.g. his Madam pending."""
         from catalog.models import SKU
         from warehouses.godown import save_day
+        from warehouses.models import GodownMovement
 
         # Velo columns are keyed by SKU id (V<id>), which differs between databases: the file
         # names them by SKU code (e.g. VELO-PM10M).
@@ -539,6 +546,10 @@ class UpdateApplier:
             if missing:
                 self.log(f"Godown {spec['kind'].lower()} {day}: unknown Velo SKU(s) {', '.join(missing)}, skipped")
             values = {velo.get(c, c): q for c, q in spec['values'].items() if c not in missing}
+            if GodownMovement.objects.filter(date=day, kind=spec['kind']).exists():
+                # Fill only (1 Jan 2027): Kamran's own lines for the day are never overwritten.
+                self.log(f"Godown {spec['kind'].lower().replace('_', ' ')} {day}: already there, left as is")
+                continue
             save_day(day, {col: {spec['kind']: str(q)} for col, q in values.items()}, {}, self.owner)
             total = sum(Decimal(str(q)) for q in spec['values'].values())
             self.log(f"Godown {spec['kind'].lower().replace('_', ' ')} {day}: {len(spec['values'])} figures, {total:,.2f} M")
@@ -699,7 +710,8 @@ class UpdateApplier:
                 skipped_inactive.append(row['name'])
                 continue
             for year, month in targets['months']:
-                SalesTarget.objects.update_or_create(
+                # Fill only (1 Jan 2027): a target the team typed on the DR Targets page is never overwritten.
+                SalesTarget.objects.get_or_create(
                     dr=user, channel=channel, year=year, month=month,
                     defaults={'target_volume_m': Decimal(str(row['target_m']))},
                 )

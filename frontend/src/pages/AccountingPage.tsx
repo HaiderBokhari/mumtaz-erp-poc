@@ -71,7 +71,7 @@ export default function AccountingPage() {
 // -- Parties & Ledgers -----------------------------------------------------
 
 function PartiesTab() {
-  const [parties, setParties] = useState<PartyPeriod[]>([])
+  const [parties, setParties] = useState<PartyPeriod[] | null>(null)
   const [search, setSearch] = useState('')
   const [movedOnly, setMovedOnly] = useState(false)
   const [aged, setAged] = useState<{ receivables: AgedRow[]; payables: AgedRow[] } | null>(null)
@@ -106,7 +106,7 @@ function PartiesTab() {
   }, [dateFrom, dateTo])
 
   const q = search.trim().toLowerCase()
-  const shown = parties.filter((p) => (!q || p.name.toLowerCase().includes(q)) && (!movedOnly || Number(p.debit) || Number(p.credit)))
+  const shown = (parties ?? []).filter((p) => (!q || p.name.toLowerCase().includes(q)) && (!movedOnly || Number(p.debit) || Number(p.credit)))
 
   if (selected && ledger) {
     return (
@@ -181,7 +181,7 @@ function PartiesTab() {
                 </td>
               </tr>
             ))}
-            {!shown.length && <tr><td colSpan={7} className="text-slate-400">No parties match.</td></tr>}
+            {!shown.length && <tr><td colSpan={7} className="text-slate-400">{parties ? 'No parties match.' : 'Loading...'}</td></tr>}
           </tbody>
         </table>
       </div>
